@@ -37,3 +37,32 @@ class DesktopTests(TestCase):
             app.prepare(action)
         notice.assert_called_once()
         app.run_action.assert_not_called()
+
+class LocalScopeTests(TestCase):
+    def test_rejects_official_token(self):
+        from base64 import urlsafe_b64encode
+        from tempfile import TemporaryDirectory
+
+        from actualic_control_centre_terminal import OFFICIAL_APPS, check_self_hosted
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            for application in OFFICIAL_APPS:
+                fake = urlsafe_b64encode(application).decode().rstrip("=") + ".fixture.fixture"
+                with mock.patch.dict("os.environ", {"DISCORD_TOKEN": fake}):
+                    with self.assertRaises(ValueError):
+                        check_self_hosted(folder)
+            with mock.patch.dict("os.environ", {"DISCORD_TOKEN": "MTIzNDU.fixture.fixture"}):
+                check_self_hosted(folder)
+
+    def test_rejects_operator_folder(self):
+        from tempfile import TemporaryDirectory
+
+        from actualic_control_centre_terminal import check_self_hosted
+
+        with TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "config").mkdir()
+            (folder / "config/vps-console.local.json").touch()
+            with self.assertRaises(ValueError):
+                check_self_hosted(folder)

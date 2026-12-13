@@ -6,3 +6,4 @@ dist/
 .venv/
 .env
 *.local.json
+.actualic-bot-folder

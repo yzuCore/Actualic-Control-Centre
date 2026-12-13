@@ -16,7 +16,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
-from actualic_control_centre_terminal import bot_folder
+from actualic_control_centre_terminal import bot_folder, local_backend
 
 
 BG, PANEL, INSET = "#12101a", "#1c1826", "#15111e"
@@ -32,9 +32,10 @@ def terminal_command(folder, mode):
     interpreter = Path(sys.executable)
     if interpreter.name.lower() == "pythonw.exe":
         interpreter = interpreter.with_name("python.exe")
-    command = [str(interpreter), "-B", "-m", "management.control_centre"]
-    if mode != "local":
-        command.append(f"--{mode}")
+    launcher = Path(__file__).with_name("actualic_control_centre_terminal.py")
+    command = [str(interpreter), "-B", str(launcher), "--bot-folder", str(folder)]
+    if mode == "demo":
+        command.append("--demo")
     if os.name == "nt":
         return command, {"cwd": folder, "creationflags": subprocess.CREATE_NEW_CONSOLE}
     terminal = shutil.which("x-terminal-emulator")
@@ -45,8 +46,8 @@ def terminal_command(folder, mode):
 
 class ControlCentre:
     def __init__(self, window, backend, folder, mode, reduced_motion=False):
-        from management.control_centre.animator import AMBER, Animator
-        from management.control_centre import eye, status
+        from terminal_ui.animator import AMBER, Animator
+        from terminal_ui import eye, status
         from PIL import Image, ImageDraw, ImageFont, ImageTk
 
         self.window, self.backend, self.folder, self.mode = window, backend, folder, mode
@@ -81,8 +82,8 @@ class ControlCentre:
     def paint(self):
         window = self.window
         window.title("Actualic Control Centre")
-        window.geometry("1080x720")
-        window.minsize(810, 610)
+        window.geometry("960x720")
+        window.minsize(720, 610)
         window.configure(background=BG)
         icon = self.folder / "web" / "brand" / "assets" / "icon-192.png"
         if icon.is_file():
@@ -111,7 +112,7 @@ class ControlCentre:
         heading = tk.Frame(header, bg=BG)
         heading.pack(side="left")
         label(heading, "Actualic Control Centre", size=24, bold=True, bg=BG).pack(anchor="w")
-        mode = {"local": "Self-hosted bot", "vps": "VPS operator", "demo": "Demo · Simulated activity"}[self.mode]
+        mode = {"local": "Self-hosted bot", "demo": "Demo · Simulated activity"}[self.mode]
         label(heading, mode, colour=ACCENT, bg=BG).pack(anchor="w", pady=(3, 0))
         ttk.Button(header, text="Terminal tools", command=self.open_terminal).pack(side="right")
         ttk.Checkbutton(header, text="Animate eye", variable=self.motion, style="Motion.TCheckbutton"
@@ -127,7 +128,7 @@ class ControlCentre:
 
         overview = tk.Frame(outer, bg=PANEL)
         overview.pack(fill="x")
-        eye_panel = tk.Frame(overview, bg=INSET, width=394, height=195)
+        eye_panel = tk.Frame(overview, bg=INSET, width=338, height=195)
         eye_panel.pack(side="left", padx=14, pady=14)
         eye_panel.pack_propagate(False)
         self.picture = tk.Label(eye_panel, bg=INSET, borderwidth=0)
@@ -244,15 +245,15 @@ class ControlCentre:
             look = self.animator.look()
             phase = self.animator.t
         else:
-            from management.control_centre.animator import STYLES
+            from terminal_ui.animator import STYLES
             style = STYLES[self.animator.mood]
             look = self.eye.Look(iris=style.iris, openness=style.openness, pupil=style.pupil,
                                  squint=style.squint, accent=self.animator.accent)
             phase = 0
         token = (self.animator.mood, self.animator.accent, animate)
         if self.window.state() != "iconic" and (animate or token != self.frame_token):
-            frame = self.eye.render(55, 15, look, phase, aspect=1.9)
-            image = self.Image.new("RGB", (394, 195), INSET)
+            frame = self.eye.render(47, 15, look, phase, aspect=1.9)
+            image = self.Image.new("RGB", (338, 195), INSET)
             draw = self.ImageDraw.Draw(image)
             for row, (chars, colours) in enumerate(zip(frame.chars, frame.rgb)):
                 for col, (char, rgb) in enumerate(zip(chars, colours)):
@@ -362,7 +363,7 @@ class ControlCentre:
         self.action_worker.submit(self.perform, action, name)
 
     def perform(self, action, name):
-        from management.control_centre.backend import Back, failure_message
+        from terminal_ui.backend import Back, failure_message
 
         self.emit(name, f"{action.label} · {INSTANCE_NAMES.get(name, name)}")
         try:
@@ -385,7 +386,7 @@ class ControlCentre:
         self.action_worker.submit(self.perform_tests, name)
 
     def perform_tests(self, name):
-        from management.control_centre.shell import Shell
+        from terminal_ui.shell import Shell
 
         label = "regression tests"
         def update(instance, result, description):
@@ -416,7 +417,7 @@ class ControlCentre:
         try:
             if launch is None:
                 flag = f" --{self.mode}" if self.mode != "local" else ""
-                messagebox.showinfo("Terminal tools", f"From your bot folder, run:\npython -m management.control_centre{flag}",
+                messagebox.showinfo("Terminal tools", f"From your bot folder, run:\nactualic-control-centre-terminal{flag}",
                                     parent=self.window)
             else:
                 subprocess.Popen(launch[0], **launch[1])
@@ -437,7 +438,6 @@ def main(argv=None):
     parser.add_argument("--bot-folder", type=Path, default=Path.cwd(), help="Actualic-Bot source folder")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Simulated activity")
-    mode.add_argument("--vps", action="store_true", help="Use this installation's existing VPS configuration")
     parser.add_argument("--reduced-motion", action="store_true")
     args = parser.parse_args(argv)
     window = tk.Tk()
@@ -453,11 +453,10 @@ def main(argv=None):
             folder = bot_folder(selected)
         sys.path.insert(0, str(folder))
         if args.demo:
-            from management.control_centre.demo import DemoBackend
+            from terminal_ui.demo import DemoBackend
             backend, mode = DemoBackend(), "demo"
         else:
-            from management.control_centre.live import LocalBackend, VpsBackend
-            backend, mode = (VpsBackend(), "vps") if args.vps else (LocalBackend(), "local")
+            backend, mode = local_backend(folder), "local"
         ControlCentre(window, backend, folder, mode, args.reduced_motion)
     except (ImportError, OSError, RuntimeError, ValueError) as error:
         messagebox.showerror("Actualic Control Centre", str(error), parent=window)

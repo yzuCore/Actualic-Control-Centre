@@ -17,3 +17,4 @@ actualic-control-centre = "actualic_control_centre:main"
 
 [tool.setuptools]
 py-modules = ["actualic_control_centre", "actualic_control_centre_terminal"]
+packages = ["terminal_ui"]
