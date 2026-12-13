@@ -66,3 +66,24 @@ class LocalScopeTests(TestCase):
             (folder / "config/vps-console.local.json").touch()
             with self.assertRaises(ValueError):
                 check_self_hosted(folder)
+
+class StandaloneDemoTests(TestCase):
+    def test_demo_shell_needs_no_bot_folder(self):
+        import os
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        runner = Path(__file__).with_name("actualic_control_centre_terminal.py")
+        with TemporaryDirectory() as folder:
+            env = dict(os.environ)
+            env.pop("PYTHONPATH", None)
+            env.pop("DISCORD_TOKEN", None)
+            result = subprocess.run(
+                [sys.executable, "-B", str(runner), "--demo", "--shell", "-c", "status; help"],
+                cwd=folder, env=env, capture_output=True, encoding="utf-8", check=True, timeout=15,
+            )
+        self.assertIn("production", result.stdout)
+        self.assertIn("beta", result.stdout)
+        self.assertNotIn("Check this machine", result.stdout)
+        self.assertNotIn("Uncommitted changes", result.stdout)

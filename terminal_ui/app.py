@@ -1060,12 +1060,12 @@ class ControlCentre(App):
         self.shell_busy = None
 
     def shell_record(self, mode):
-        from core.paths import RUNTIME
-        from terminal_ui.replay import Recorder
-
         if mode == "start":
             if getattr(self.backend, "replay", False) or self.backend.demo:
                 return "Only live data is recorded."
+            from core.paths import RUNTIME
+            from terminal_ui.replay import Recorder
+
             if self.recorder is None:
                 self.recorder = Recorder(RUNTIME, self.backend.title)
             self.top_bar.refresh()

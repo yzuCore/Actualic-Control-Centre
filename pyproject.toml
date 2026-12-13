@@ -4,10 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "actualic-control-centre"
-version = "0.1.0"
+version = "0.1.1"
 description = "Desktop control panel for self-hosted Actualic bots"
 readme = "README.md"
 requires-python = ">=3.14"
+
+[project.optional-dependencies]
+demo = ["textual==8.2.8", "numpy==2.5.5"]
 
 [project.scripts]
 actualic-control-centre-terminal = "actualic_control_centre_terminal:main"

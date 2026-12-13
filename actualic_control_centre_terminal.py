@@ -103,14 +103,15 @@ def main(argv=None):
     parser.add_argument("--quality", choices=("high", "medium", "low"))
     args = parser.parse_args(argv)
     try:
-        folder = find_bot_folder(args.bot_folder)
+        folder = PROJECT if args.demo else find_bot_folder(args.bot_folder)
     except (ValueError, EOFError) as error:
         parser.error(str(error))
     interpreter = folder / (".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python")
     if interpreter.is_file() and Path(sys.executable).absolute() != interpreter.absolute():
         forwarded = sys.argv[1:] if argv is None else argv
         return subprocess.call([str(interpreter), "-B", __file__, *forwarded, "--bot-folder", str(folder)])
-    sys.path.insert(0, str(folder))
+    if not args.demo:
+        sys.path.insert(0, str(folder))
     try:
         if args.demo:
             from terminal_ui.demo import DemoBackend
@@ -122,6 +123,8 @@ def main(argv=None):
         else:
             backend = local_backend(folder)
         if args.shell or args.command:
+            if hasattr(sys.stdout, "reconfigure"):
+                sys.stdout.reconfigure(encoding="utf-8")
             from terminal_ui.shell import repl, split_commands
             return repl(backend, split_commands(args.command) if args.command else None)
         if args.plain or not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -132,6 +135,8 @@ def main(argv=None):
                 print(f"{name} · {LABELS[classify(snapshot)][0]} · {snapshot.version or '—'} · up {duration(snapshot.uptime)}")
             return 0
         if any(importlib.util.find_spec(name) is None for name in ("numpy", "textual")):
+            if args.demo:
+                parser.error('Install demo dependencies with: python -m pip install ".[demo]"')
             parser.error("Install the bot's config/requirements-console.txt to use the animated terminal.")
         from terminal_ui.app import ControlCentre
         reduced = args.reduced_motion or os.environ.get("ACTUALIC_REDUCED_MOTION") == "1"

@@ -10,6 +10,14 @@ The original animated terminal Control Centre for your own [Actualic-Bot](https:
 
 Press **?** for the controls and **:** for the integrated shell. You can add `--demo`, `--replay FILE`, `--shell`, `--plain` or `--reduced-motion` to either launcher. The terminal also runs over SSH when the checkout is on your own server.
 
+## Try the demo without a bot
+
+Claude's original simulated tour is included. Install the demo dependencies with
+`python -m pip install ".[demo]"`, then double-click **Open Control Centre Demo.bat** on Windows or run
+`sh open-control-centre.sh --demo` on Linux or macOS. Follow the eye as simulated services start,
+go into maintenance, run tests and recover. You can try the controls in the demo without a bot
+checkout or Discord token.
+
 ## Extras
 
 For the optional desktop interface, run `python actualic_control_centre.py --bot-folder /path/to/Actualic-Bot` with your bot’s Python environment. It needs Tk support locally. Use **Terminal tools** to switch to the original interface.

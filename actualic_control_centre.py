@@ -443,19 +443,21 @@ def main(argv=None):
     window = tk.Tk()
     window.withdraw()
     try:
-        try:
-            folder = bot_folder(args.bot_folder)
-        except ValueError:
-            selected = filedialog.askdirectory(parent=window, title="Choose your Actualic-Bot folder", mustexist=True)
-            if not selected:
-                window.destroy()
-                return 0
-            folder = bot_folder(selected)
-        sys.path.insert(0, str(folder))
         if args.demo:
             from terminal_ui.demo import DemoBackend
+
+            folder = Path(__file__).resolve().parent
             backend, mode = DemoBackend(), "demo"
         else:
+            try:
+                folder = bot_folder(args.bot_folder)
+            except ValueError:
+                selected = filedialog.askdirectory(parent=window, title="Choose your Actualic-Bot folder", mustexist=True)
+                if not selected:
+                    window.destroy()
+                    return 0
+                folder = bot_folder(selected)
+            sys.path.insert(0, str(folder))
             backend, mode = local_backend(folder), "local"
         ControlCentre(window, backend, folder, mode, args.reduced_motion)
     except (ImportError, OSError, RuntimeError, ValueError) as error:

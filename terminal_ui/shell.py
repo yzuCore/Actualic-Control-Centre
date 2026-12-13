@@ -71,12 +71,15 @@ class Command:
 
 class Shell:
     def __init__(self, backend, host, root=None, runtime=None):
-        from core.paths import ROOT, RUNTIME
-
         self.backend = backend
         self.host = host
-        self.root = Path(root or ROOT)
-        self.runtime = Path(runtime or RUNTIME)
+        if backend.demo:
+            self.root = self.runtime = None
+        else:
+            from core.paths import ROOT, RUNTIME
+
+            self.root = Path(root or ROOT)
+            self.runtime = Path(runtime or RUNTIME)
         self.history = []
         self.process = None
         self.lock = threading.Lock()
@@ -531,25 +534,26 @@ class Shell:
                     "errors [@bot]"))
         add(Command("use", "Point the eye and commands at a bot", self.use, "use <bot>", aliases=("focus",),
                     words=tuple(self.backend.instances)))
-        add(Command("diff", "What a release would change compared with the live version", self.diff,
-                    "diff [@bot|version]", "Releases"))
-        add(Command("notes", "The release notes members will see", self.notes, "notes", "Releases"))
-        add(Command("doctor", "Check this machine's setup, with fixes", self.doctor, "doctor", "Releases"))
-        add(Command("tests", "Run the test suite on this PC (or named test files)", self.tests,
-                    "tests [test_file ...]", "Releases"))
-        add(Command("changes", "Uncommitted changes in this checkout", self.changes, "changes", "Releases"))
-        add(Command("commits", "Recent commits", self.commits, "commits [count]", "Releases"))
-        add(Command("modules", "Every module and whether it loads here", self.modules, "modules", "Modules"))
-        add(Command("module", "List, check, create or preview modules", self.module,
-                    "module list|check|new|preview ...", "Modules", words=("list", "check", "new", "preview")))
-        add(Command("preview", "Draw a module's sample embeds", self.preview, "preview <module>", "Modules"))
-        add(Command("record", "Record what the control centre shows, to replay later",
-                    lambda args: self.say(self.host.record(args[0] if args else "status")),
-                    "record start|stop|status", "Control centre", words=("start", "stop", "status")))
-        add(Command("recordings", "List saved recordings", self.recordings, "recordings", "Control centre"))
-        add(Command("alerts", "Desktop notifications when a bot needs attention",
-                    lambda args: self.say(self.host.alerts(args[0] if args else "status")),
-                    "alerts on|off|status|test", "Control centre", words=("on", "off", "status", "test")))
+        if not self.backend.demo:
+            add(Command("diff", "What a release would change compared with the live version", self.diff,
+                        "diff [@bot|version]", "Releases"))
+            add(Command("notes", "The release notes members will see", self.notes, "notes", "Releases"))
+            add(Command("doctor", "Check this machine's setup, with fixes", self.doctor, "doctor", "Releases"))
+            add(Command("tests", "Run the test suite on this PC (or named test files)", self.tests,
+                        "tests [test_file ...]", "Releases"))
+            add(Command("changes", "Uncommitted changes in this checkout", self.changes, "changes", "Releases"))
+            add(Command("commits", "Recent commits", self.commits, "commits [count]", "Releases"))
+            add(Command("modules", "Every module and whether it loads here", self.modules, "modules", "Modules"))
+            add(Command("module", "List, check, create or preview modules", self.module,
+                        "module list|check|new|preview ...", "Modules", words=("list", "check", "new", "preview")))
+            add(Command("preview", "Draw a module's sample embeds", self.preview, "preview <module>", "Modules"))
+            add(Command("record", "Record what the control centre shows, to replay later",
+                        lambda args: self.say(self.host.record(args[0] if args else "status")),
+                        "record start|stop|status", "Control centre", words=("start", "stop", "status")))
+            add(Command("recordings", "List saved recordings", self.recordings, "recordings", "Control centre"))
+            add(Command("alerts", "Desktop notifications when a bot needs attention",
+                        lambda args: self.say(self.host.alerts(args[0] if args else "status")),
+                        "alerts on|off|status|test", "Control centre", words=("on", "off", "status", "test")))
         add(Command("history", "Commands typed this session", self.show_history, "history", "Control centre"))
         add(Command("clear", "Clear the shell", lambda args: self.host.clear(), "clear", "Control centre",
                     aliases=("cls",)))
