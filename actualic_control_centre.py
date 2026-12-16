@@ -48,14 +48,22 @@ class ControlCentre:
     def __init__(self, window, backend, folder, mode, reduced_motion=False):
         from terminal_ui.animator import AMBER, Animator
         from terminal_ui import eye, status
+        from terminal_ui.eye_preferences import load_scene, load_theme
         from PIL import Image, ImageDraw, ImageFont, ImageTk
 
         self.window, self.backend, self.folder, self.mode = window, backend, folder, mode
         self.eye, self.status, self.amber = eye, status, AMBER
         self.Image, self.ImageDraw, self.ImageTk = Image, ImageDraw, ImageTk
         self.font = ImageFont.load_default(size=11)
+        self.inset = window.winfo_rgb(INSET)
+        self.inset = tuple(part // 257 for part in self.inset)
         self.animator = Animator()
         self.animator.reduced_motion = reduced_motion
+        # The terminal and the desktop window share one saved eye.
+        form, background = load_scene()
+        self.animator.set_theme(load_theme(), immediately=True)
+        self.animator.set_form(form, immediately=True)
+        self.animator.set_background(background, immediately=True)
         self.motion = tk.BooleanVar(value=not reduced_motion)
         self.frame_token = None
         self.last_frame = time.monotonic()
@@ -248,7 +256,9 @@ class ControlCentre:
             from terminal_ui.animator import STYLES
             style = STYLES[self.animator.mood]
             look = self.eye.Look(iris=style.iris, openness=style.openness, pupil=style.pupil,
-                                 squint=style.squint, accent=self.animator.accent)
+                                 squint=style.squint, accent=self.animator.accent, still=True,
+                                 theme=self.animator.theme, theme_from=self.animator.theme,
+                                 form=self.animator.form, background=self.animator.wanted_scene())
             phase = 0
         token = (self.animator.mood, self.animator.accent, animate)
         if self.window.state() != "iconic" and (animate or token != self.frame_token):
@@ -257,6 +267,9 @@ class ControlCentre:
             draw = self.ImageDraw.Draw(image)
             for row, (chars, colours) in enumerate(zip(frame.chars, frame.rgb)):
                 for col, (char, rgb) in enumerate(zip(chars, colours)):
+                    if frame.bg is not None and frame.bg[row, col].max() > 7:
+                        tone = tuple(min(255, int(base) + int(glow)) for base, glow in zip(self.inset, frame.bg[row, col]))
+                        draw.rectangle((5 + col * 7, row * 13, 11 + col * 7, row * 13 + 12), fill=tone)
                     if char != " ":
                         draw.text((5 + col * 7, row * 13), str(char), font=self.font, fill=tuple(map(int, rgb)))
             self.eye_image = self.ImageTk.PhotoImage(image)

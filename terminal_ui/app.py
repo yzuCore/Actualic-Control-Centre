@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import subprocess
 import time
@@ -10,484 +9,48 @@ from collections import deque
 from dataclasses import replace
 from functools import partial
 
-import numpy as np
-from rich.color import Color
-from rich.segment import Segment
-from rich.style import Style
 from rich.text import Text
 from textual import events, on
 from textual.app import App, ComposeResult, SuspendNotSupported
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen
-from textual.strip import Strip
-from textual.widget import Widget
 from textual.widgets import Input, RichLog, Static
 
-from terminal_ui import eye
 from terminal_ui.animator import AMBER, STYLES, Animator
+from .eye_preferences import following, load_scene, load_theme, next_theme, save_scene, save_theme
+from .eye_widget import EyeView
 from terminal_ui.animator import Style as EyeStyle
 from terminal_ui.alerts import Alerts
+from terminal_ui.diagnostic_events import describe_event, parse_event
 from terminal_ui.backend import Back, LogLine, failure_message
 from terminal_ui.shell import Shell
-from terminal_ui.status import LABELS, Mood, classify, duration, health_note, meaning, size
-
-BG = "#0b0a0f"
-PANEL = "#100e16"
-LINE = "#2a2338"
-LINE_HI = "#6e5e9c"
-TEXT = "#d4cfe0"
-DIM = "#6f6884"
-FAINT = "#433c55"
-PURPLE = "#9d8cd6"
-AMBER_HEX = "#e8a547"
-RED = "#ef5a6f"
-
-QUALITY = {  # name: (detail, frames per second, colour bits dropped)
-    "high": (2, 20, 2),
-    "medium": (1, 24, 3),
-    "low": (0, 15, 4),
-}
-
-
-def cell_aspect():
-    """Character cell height over width. Most terminal fonts are close to 2."""
-    try:
-        return min(2.6, max(1.5, float(os.environ.get("ACTUALIC_CELL_ASPECT", "2.0"))))
-    except ValueError:
-        return 2.0
-SPARK = "▁▂▃▄▅▆▇█"
-PING_SCALE = 200  # ms at the top of the ping graph unless a reading goes higher
-BG_COLOR = Color.parse(BG)
-LOG_FILTERS = {
-    "all": None,
-    "warnings": {"WARNING", "ERROR", "CRITICAL"},
-    "errors": {"ERROR", "CRITICAL"},
-}
-
-
-def hex_colour(rgb):
-    return "#{:02x}{:02x}{:02x}".format(*(int(max(0, min(1, c)) * 255) for c in rgb))
-
-
-def mood_colour(mood):
-    return hex_colour(STYLES[mood].iris)
-
-
-# Eye ---------------------------------------------------------------------------------------------
-
-
-class EyeView(Widget):
-    """Draws the eye. Any failure here stops the animation and nothing else."""
-
-    DEFAULT_CSS = "EyeView { width: 1fr; height: 1fr; }"
-
-    def __init__(self, motion, **kwargs):
-        super().__init__(**kwargs)
-        self.motion = motion
-        self.quality = "high"
-        self.auto_quality = True
-        self.strips = []
-        self.last_key = None
-        self.last_tick = time.monotonic()
-        self.costs = deque(maxlen=30)
-        self.failed = None
-        self.timer = None
-        self.styles_cache = {}
-        self.aspect = cell_aspect()
-
-    def on_mount(self):
-        self.set_quality(self.quality)
-
-    def set_quality(self, name):
-        self.quality = name
-        detail, fps, _ = QUALITY[name]
-        self.motion.detail = detail
-        if self.motion.reduced_motion:
-            fps = min(fps, 12)
-        if self.timer:
-            self.timer.stop()
-        self.timer = self.set_interval(1 / fps, self.tick)
-        self.last_key = None
-
-    def tick(self):
-        if self.failed:
-            return
-        now = time.monotonic()
-        dt, self.last_tick = now - self.last_tick, now
-        try:
-            self.motion.update(dt)
-            look = self.motion.look()
-            width, height = self.size.width, self.size.height
-            key = self._key(look, width, height)
-            if key == self.last_key:
-                return
-            self.last_key = key
-            started = time.perf_counter()
-            frame = eye.render(width, height, look, self.motion.t, aspect=self.aspect)
-            self.strips = self._strips(frame)
-            self._measure(time.perf_counter() - started)
-            self.refresh()
-        except Exception as error:  # the console must keep working without the picture
-            self.failed = type(error).__name__
-            self.strips = []
-            self.refresh()
-            self.app.renderer_failed(self.failed)
-
-    def _key(self, look, width, height):
-        """Frames that would look the same are skipped, which matters most over SSH."""
-        a = self.motion
-        clock = round(a.t * QUALITY[self.quality][1]) if a.animating() else round(a.t * 2)
-        rounded = tuple(round(v, 3) if isinstance(v, float) else v for v in vars(look).values() if v != look.seed)
-        return (width, height, clock, rounded)
-
-    def _measure(self, cost):
-        self.costs.append(cost)
-        if not self.auto_quality or len(self.costs) < self.costs.maxlen:
-            return
-        budget = 1 / QUALITY[self.quality][1]
-        if sum(self.costs) / len(self.costs) > budget * 0.65 and self.quality != "low":
-            self.set_quality({"high": "medium", "medium": "low"}[self.quality])
-            self.costs.clear()
-            self.app.notice(f"Animation quality lowered to {self.quality} to keep the console responsive.")
-
-    def _style(self, key):
-        style = self.styles_cache.get(key)
-        if style is None:
-            style = Style(color=Color.from_rgb(key >> 16, (key >> 8) & 255, key & 255), bgcolor=BG_COLOR)
-            if len(self.styles_cache) > 4096:
-                self.styles_cache.clear()
-            self.styles_cache[key] = style
-        return style
-
-    def _strips(self, frame):
-        drop = QUALITY[self.quality][2]
-        rgb = (frame.rgb >> drop << drop).astype(np.int32)
-        keys = (rgb[..., 0] << 16) | (rgb[..., 1] << 8) | rgb[..., 2]
-        # A space shows only the background, so it takes its neighbour's colour and the run continues.
-        blank = frame.chars == " "
-        height, width = keys.shape
-        idx = np.where(blank, 0, np.arange(width))
-        np.maximum.accumulate(idx, axis=1, out=idx)
-        keys = np.take_along_axis(keys, idx, axis=1)
-        strips = []
-        for y in range(height):
-            row = keys[y]
-            text = "".join(frame.chars[y])
-            cuts = np.flatnonzero(row[1:] != row[:-1]) + 1
-            starts = [0, *cuts.tolist()]
-            ends = [*cuts.tolist(), width]
-            strips.append(Strip([Segment(text[s:e], self._style(int(row[s]))) for s, e in zip(starts, ends)], width))
-        return strips
-
-    def render_line(self, y):
-        width = self.size.width
-        if self.failed:
-            if y == self.size.height // 2:
-                message = f"eye renderer stopped ({self.failed}); console still working"[:width]
-                pad = max(0, (width - len(message)) // 2)
-                return Strip([Segment(" " * pad + message, Style(color=DIM, bgcolor=BG))])
-            return Strip.blank(width, Style(bgcolor=BG))
-        if y < len(self.strips) and self.strips[y].cell_length == width:
-            return self.strips[y]
-        return Strip.blank(width, Style(bgcolor=BG))
-
-    def on_resize(self, event):
-        self.last_key = None
+from terminal_ui.status import Mood, classify, size
+from terminal_ui.widgets import (
+    BG,
+    PANEL,
+    LINE,
+    LINE_HI,
+    TEXT,
+    DIM,
+    FAINT,
+    RULE,
+    PURPLE,
+    AMBER_HEX,
+    RED,
+    LOG_FILTERS,
+    TopBar,
+    MoodLine,
+    Card,
+    ConfirmScreen,
+    HelpScreen,
+    ShellInput,
+)
 
 
 # Panels ------------------------------------------------------------------------------------------
 
 
-class TopBar(Widget):
-    DEFAULT_CSS = f"TopBar {{ height: 1; background: {BG}; }}"
-
-    def render(self):
-        app = self.app
-        left = Text()
-        left.append(" ◢◤ ", style=f"bold {PURPLE}")
-        left.append("A C T U A L I C", style=f"bold {TEXT}")
-        left.append("   control centre", style=DIM)
-        left.append(f" · {app.backend.title.lower()}", style=FAINT)
-        right = Text()
-        if app.backend.demo:
-            right.append(" DEMO DATA ", style=f"bold {BG} on {AMBER_HEX}")
-            right.append("  ")
-        elif getattr(app.backend, "replay", False):
-            right.append(" REPLAY ", style=f"bold {BG} on {AMBER_HEX}")
-            right.append("  ")
-        if app.recorder is not None:
-            right.append("● rec  ", style=RED)
-        motion = "reduced motion" if app.motion.reduced_motion else "full motion"
-        right.append(f"{motion} · {app.eye_view.quality} quality  ", style=FAINT)
-        right.append(time.strftime("%H:%M:%S "), style=DIM)
-        gap = max(1, self.size.width - left.cell_len - right.cell_len)
-        return left + Text(" " * gap) + right
-
-
-class MoodLine(Widget):
-    """Status in words under the eye, so colour is never the only signal."""
-
-    DEFAULT_CSS = f"MoodLine {{ height: 3; background: {BG}; padding: 0 2; }}"
-
-    def render(self):
-        app = self.app
-        snap = app.snaps.get(app.selected)
-        if snap is None:
-            return Text("waiting for the first status reading…", style=DIM)
-        mood = classify(snap)
-        label, _ = LABELS[mood]
-        colour = mood_colour(mood)
-        line = Text()
-        line.append("● " if mood != Mood.LOST or int(time.time() * 2) % 2 else "○ ", style=colour)
-        line.append(label, style=f"bold {colour}")
-        line.append(f"   {app.selected} · {meaning(snap, mood)}", style=TEXT)
-        if snap.version:
-            line.append(f" · {snap.version}", style=DIM)
-        if snap.uptime is not None:
-            line.append(f" · up {duration(snap.uptime)}", style=DIM)
-        note = health_note(snap)
-        second = Text()
-        progress, caption = progress_of(snap)
-        if progress is not None:
-            second = bar(progress, max(10, min(40, self.size.width - 40)), colour)
-            second.append(f" {progress:>4.0%}  {caption}", style=DIM)
-        elif snap.deploy_step:
-            second.append("◌ ", style=colour)
-            second.append(snap.deploy_step, style=DIM)
-        elif note:
-            second.append("▲ ", style=AMBER_HEX)
-            second.append(note, style=DIM)
-        return Text("\n").join([line, second])
-
-
-def progress_of(snap):
-    if snap.deploy_step is not None and snap.deploy_progress is not None:
-        return snap.deploy_progress, snap.deploy_step
-    if snap.tests == "running" and snap.tests_total:
-        return (snap.tests_done or 0) / snap.tests_total, f"{snap.tests_done or 0} of {snap.tests_total} tests"
-    return None, ""
-
-
-def bar(fraction, width, colour):
-    fraction = max(0.0, min(1.0, fraction))
-    full = int(fraction * width)
-    text = Text("▕", style=FAINT)
-    text.append("█" * full, style=colour)
-    if full < width:
-        partial_cell = " ▏▎▍▌▋▊▉"[int((fraction * width - full) * 8)]
-        text.append(partial_cell, style=colour)
-        text.append("░" * (width - full - 1), style=FAINT)
-    text.append("▏", style=FAINT)
-    return text
-
-
-class Card(Static, can_focus=True):
-    DEFAULT_CSS = f"""
-    Card {{ height: auto; min-height: 6; border: round {LINE}; background: {PANEL}; padding: 0 1; margin: 0 0 1 0; }}
-    Card.selected {{ border: round {LINE_HI}; }}
-    Card:focus {{ border: round {PURPLE}; }}
-    Card.alert {{ border: round {RED}; }}
-    """
-
-    def __init__(self, instance, **kwargs):
-        super().__init__(**kwargs)
-        self.instance = instance
-        self.history = deque(maxlen=24)
-        self.border_title = instance.upper()
-
-    def on_click(self, event):
-        self.app.select_instance(self.instance, manual=True)
-
-    def key_enter(self):
-        self.app.select_instance(self.instance, manual=True)
-
-    def record(self, snap):
-        """One sample per status reading; redraws (selecting a card, the clock) add nothing."""
-        if snap.latency_ms is not None:
-            self.history.append(snap.latency_ms)
-
-    def show(self, snap, selected):
-        mood = classify(snap)
-        colour = mood_colour(mood)
-        label, _ = LABELS[mood]
-        accent = AMBER_HEX if self.instance == "beta" else PURPLE
-        self.border_title = f"[b {accent}]{self.instance.upper()}[/]"
-        self.border_subtitle = f"[{colour}]● {label}[/]" + (" [dim]◀ eye[/]" if selected else "")
-        self.set_class(selected, "selected")
-        self.set_class(mood in (Mood.ERROR, Mood.LOST) and not selected, "alert")
-        out = Text()
-        out.append("release  ", style=DIM)
-        out.append(f"{snap.version or '-'}\n", style=TEXT)
-        out.append("uptime   ", style=DIM)
-        out.append(f"{duration(snap.uptime):<10}", style=TEXT)
-        out.append("ping ", style=DIM)
-        out.append(f"{snap.latency_ms:.0f} ms\n" if snap.latency_ms is not None else "-\n", style=TEXT)
-        out.append("memory   ", style=DIM)
-        out.append(f"{size(snap.memory_bytes):<10}", style=TEXT)
-        out.append("cpu  ", style=DIM)
-        out.append(f"{snap.cpu_percent:.1f}%\n" if snap.cpu_percent is not None else "-\n", style=TEXT)
-        progress, caption = progress_of(snap)
-        width = max(8, self.size.width - 4)
-        if progress is not None:
-            out.append_text(bar(progress, max(6, width - 12), colour))
-            out.append(f" {progress:.0%}", style=DIM)
-        elif snap.deploy_step:
-            out.append("◌ ", style=colour)
-            out.append(snap.deploy_step[: width - 2], style=DIM)
-        elif health_note(snap):
-            out.append("▲ ", style=AMBER_HEX)
-            out.append(health_note(snap)[: width - 2], style=DIM)
-        elif self.history:
-            # A fixed floor keeps a 104 ms vs 115 ms wobble from filling the whole height.
-            top = max(PING_SCALE, max(self.history))
-            spark = "".join(SPARK[min(7, int(v / top * 7))] for v in self.history)
-            out.append(spark[-max(4, width - 10):], style=FAINT)
-            out.append("  ping", style=FAINT)
-        self.update(out)
-
-
-class ConfirmScreen(ModalScreen):
-    """Typed confirmation for actions that replace or restore a release."""
-
-    DEFAULT_CSS = f"""
-    ConfirmScreen {{ align: center middle; background: {BG} 70%; }}
-    #confirm {{ width: 64; height: auto; border: round {RED}; background: {PANEL}; padding: 1 2; }}
-    #confirm Input {{ margin-top: 1; border: tall {LINE}; background: {BG}; }}
-    """
-    BINDINGS = [Binding("escape", "cancel", "Cancel")]
-
-    def __init__(self, action, instance):
-        super().__init__()
-        self.action = action
-        self.instance = instance
-
-    def compose(self):
-        with Vertical(id="confirm"):
-            text = Text()
-            text.append(f"{self.action.label} · {self.instance}\n", style=f"bold {TEXT}")
-            if self.action.warning:
-                text.append(f"{self.action.warning}\n", style=DIM)
-            text.append(f"Type {self.action.confirm} to confirm, or Esc to cancel.", style=DIM)
-            yield Static(text)
-            if self.action.details:
-                yield Static(Text("Working out what would change…", style=FAINT), id="details")
-            yield Input(placeholder=self.action.confirm)
-
-    def on_mount(self):
-        if self.action.details:
-            self.run_worker(self._details, thread=True, group="details")
-
-    def _details(self):
-        try:
-            lines = list(self.action.details(self.instance))
-        except Exception as error:  # the confirmation must still work without the summary
-            lines = [f"Couldn't work out what would change ({type(error).__name__})."]
-        self.app.call_from_thread(self._show_details, lines)
-
-    def _show_details(self, lines):
-        text = Text()
-        for line in lines:
-            colour = AMBER_HEX if line.startswith(("Uncommitted", "The upload folder doesn't", "No commit",
-                                                   "This folder isn't")) else DIM
-            text.append(f"\n{line}", style=colour)
-        try:
-            self.query_one("#details", Static).update(text)
-        except Exception:
-            pass  # dismissed before the summary arrived
-
-    def on_input_submitted(self, event):
-        event.stop()
-        self.dismiss(event.value.strip() == self.action.confirm)
-
-    def action_cancel(self):
-        self.dismiss(False)
-
-
-class HelpScreen(ModalScreen):
-    DEFAULT_CSS = f"""
-    HelpScreen {{ align: center middle; background: {BG} 70%; }}
-    #help {{ width: 66; height: auto; border: round {LINE_HI}; background: {PANEL}; padding: 1 2; }}
-    """
-    BINDINGS = [Binding("escape,question_mark,q", "app.pop_screen", "Close")]
-
-    def compose(self):
-        app = self.app
-        text = Text()
-        text.append("Keys\n\n", style=f"bold {TEXT}")
-        rows = [(a.key, a.label + (f"  (type {a.confirm}" + (f" on {', '.join(a.confirm_on)})" if a.confirm_on else ")")
-                                   if a.confirm else "")) for a in app.ops]
-        if getattr(app.backend, "classic", False):
-            rows.append(("c", "Leave for the classic menu"))
-        if not app.backend.demo and not getattr(app.backend, "replay", False):
-            rows.append(("t", "Run the full regression suite on this PC"))
-        rows += [(":", "Shell: type commands (help lists them), Esc closes"),
-                 ("p / b", "Point the eye at production / beta"), ("tab", "Move between cards"),
-                 ("f", "Log filter: all / warnings / errors"), ("m", "Reduced motion on or off"),
-                 ("v", "Animation quality"), ("q", "Quit")]
-        if app.backend.demo:
-            rows += [("1-7", "Demo: offline, online, starting, maintenance, testing, error, lost"),
-                     ("a", "Demo: replay the guided tour")]
-        for key, label in rows:
-            text.append(f"  {key:<8}", style=PURPLE)
-            text.append(f"{label}\n", style=TEXT)
-        text.append("\nColours: green online · purple starting · amber maintenance · cyan testing\n"
-                    "red error · grey offline · flickering grey and red: connection lost", style=DIM)
-        yield Static(text, id="help")
-
-
 # Shell -------------------------------------------------------------------------------------------
-
-
-class ShellInput(Input):
-    """The shell's command line: Up and Down walk the history, Tab completes, Esc closes."""
-
-    BINDINGS = [
-        Binding("escape", "close", "Close", show=False),
-        Binding("up", "older", show=False),
-        Binding("down", "newer", show=False),
-        Binding("tab", "complete", show=False),
-        Binding("ctrl+l", "clear", show=False),
-    ]
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.position = None
-
-    def action_close(self):
-        self.app.close_shell()
-
-    def action_clear(self):
-        self.app.shell_log.clear()
-
-    def _recall(self, step):
-        history = self.app.shell.history
-        if not history:
-            return
-        index = len(history) if self.position is None else self.position
-        index = max(0, min(len(history), index + step))
-        self.position = index if index < len(history) else None
-        self.value = history[index] if index < len(history) else ""
-        self.cursor_position = len(self.value)
-
-    def action_older(self):
-        self._recall(-1)
-
-    def action_newer(self):
-        self._recall(1)
-
-    def action_complete(self):
-        options = self.app.shell.complete(self.value)
-        if not options:
-            return
-        common = os.path.commonprefix(options)
-        if len(options) == 1:
-            self.value = options[0] + " "
-        elif len(common) > len(self.value):
-            self.value = common
-        else:
-            self.app.shell_write(Text("  ".join(option.split(" ")[-1] for option in options), style=DIM))
-        self.cursor_position = len(self.value)
 
 
 class AppHost:
@@ -499,6 +62,17 @@ class AppHost:
 
     def write(self, renderable):
         self.app.call_from_thread(self.app.shell_write, renderable)
+
+    def eye_theme(self, name):
+        if name is None:
+            return self.app.motion.theme
+        self.app.call_from_thread(self.app.choose_theme, name)
+
+    def eye_scene(self, form=None, background=None):
+        """The eye's (form, background), after changing either."""
+        if form or background:
+            self.app.call_from_thread(self.app.choose_scene, form, background)
+        return self.app.motion.next_form, self.app.motion.background
 
     def test_status(self, instance, state, label):
         self.app.call_from_thread(self.app.set_test_status, instance, state, label)
@@ -527,6 +101,18 @@ class AppHost:
     def start_action(self, action, instance):
         return self.app.call_from_thread(self.app.request_action, action, instance)
 
+    def script_action(self, action, instance):
+        """Run one action for a script and wait for it. True if it worked."""
+        if self.app.working:
+            self.write(Text("Another action is still running.", style=AMBER_HEX))
+            return False
+        self.app.call_from_thread(self.app._start, action, instance)
+        while self.app.working:
+            if not self.app.is_running:
+                return False
+            time.sleep(0.1)
+        return self.app.action_worked
+
     def record(self, mode):
         return self.app.call_from_thread(self.app.shell_record, mode)
 
@@ -551,7 +137,7 @@ class ControlCentre(App):
     #side {{ width: 46; padding: 0 1 0 0; }}
     #cards {{ height: auto; }}
     #log {{ height: 1fr; border: round {LINE}; background: {PANEL}; scrollbar-size-vertical: 1; overflow-x: hidden;
-            scrollbar-color: {FAINT}; scrollbar-background: {PANEL}; }}
+            scrollbar-color: {RULE}; scrollbar-background: {PANEL}; }}
     #keys {{ height: 1; background: {BG}; padding: 0 1; }}
     #notice {{ height: 1; background: {BG}; padding: 0 2; color: {DIM}; }}
     Screen.narrow #body {{ layout: vertical; }}
@@ -564,7 +150,7 @@ class ControlCentre(App):
     #shell.open {{ display: block; }}
     Screen.narrow #shell {{ height: 60%; }}
     #shell-out {{ height: 1fr; background: {PANEL}; scrollbar-size-vertical: 1; overflow-x: hidden;
-                  scrollbar-color: {FAINT}; scrollbar-background: {PANEL}; }}
+                  scrollbar-color: {RULE}; scrollbar-background: {PANEL}; }}
     #shell-in {{ height: 1; border: none; background: {PANEL}; padding: 0; }}
     """
     BINDINGS = [
@@ -574,6 +160,9 @@ class ControlCentre(App):
         Binding("b", "select('beta')", "Beta", show=False),
         Binding("m", "motion", "Motion", show=False),
         Binding("v", "quality", "Quality", show=False),
+        Binding("w", "cycle_theme", "Eye theme", show=False),
+        Binding("i", "cycle_scene('form')", "Eye form", show=False),
+        Binding("u", "cycle_scene('background')", "Eye background", show=False),
         Binding("f", "filter_log", "Filter log", show=False),
         Binding("colon,grave_accent", "open_shell", "Shell", show=False),
     ]
@@ -585,7 +174,16 @@ class ControlCentre(App):
         self.motion = Animator()
         self.motion.style = EyeStyle(STYLES[Mood.OFFLINE].iris, 0.0, 1.4)  # starts shut, then wakes
         self.motion.reduced_motion = reduced_motion
-        self.eye_view = EyeView(self.motion)
+        self.motion.set_theme(load_theme(), immediately=True)
+        form, background = load_scene()
+        self.motion.set_form(form, immediately=True)
+        self.motion.set_background(background, immediately=True)
+        self.theme_showcase = None
+        self.eye_view = EyeView(
+            self.motion,
+            on_failure=self.renderer_failed,
+            on_quality=self.animation_quality_changed,
+        )
         if quality:
             self.eye_view.quality, self.eye_view.auto_quality = quality, False
         elif os.environ.get("SSH_CONNECTION"):
@@ -644,6 +242,7 @@ class ControlCentre(App):
             ):
                 self.bind(str(number), f"force('{mood.value}')", show=False)
             self.bind("a", "tour", show=False)
+            self.bind("y", "theme_showcase", show=False)
             self.notice("Demo data: nothing here touches a real bot. Press ? for keys.")
         else:
             self.notice("Live data. Press ? for keys.")
@@ -725,6 +324,8 @@ class ControlCentre(App):
     def apply(self, snaps, lines):
         if snaps is not None:
             self.snaps = snaps
+            if getattr(self.backend, "keeps_readings", False):
+                self.shell.remember(snaps.values())
             for name, snap in snaps.items():
                 if name in self.cards and snap.reachable:
                     self.cards[name].record(snap)
@@ -771,7 +372,7 @@ class ControlCentre(App):
         return decorate(snap) if decorate is not None else snap
 
     def set_test_status(self, instance, state, label):
-        if state in ("running", "failed"):
+        if state in ("running", "failed", "warning"):
             self.local_tests[instance] = (state, label)
         else:
             self.local_tests.pop(instance, None)
@@ -789,13 +390,16 @@ class ControlCentre(App):
         levels = LOG_FILTERS[self.log_filter]
         if levels is not None and line.level not in levels:
             return
+        event = parse_event(line.text)
+        if self.log_filter == "incidents" and event is None:
+            return
         colour = {"WARNING": AMBER_HEX, "ERROR": RED, "CRITICAL": RED}.get(line.level, DIM)
         text = Text(f"{line.stamp} ", style=FAINT)
         text.append(f"{line.level[:4]:<4} ", style=colour)
         if line.instance:
             tag = "prod" if line.instance == "production" else line.instance
             text.append(f"{tag:<4} ", style=AMBER_HEX if line.instance == "beta" else PURPLE)
-        text.append(line.text, style=TEXT if line.level == "INFO" else colour)
+        text.append(describe_event(event) if event else line.text, style=TEXT if line.level == "INFO" else colour)
         self.log_view.write(text)
 
     def notice(self, message):
@@ -804,15 +408,13 @@ class ControlCentre(App):
     def renderer_failed(self, name):
         self.notice(f"The eye stopped drawing ({name}). Status, logs and actions still work.")
 
+    def animation_quality_changed(self, quality):
+        self.notice(f"Animation quality lowered to {quality} to keep the console responsive.")
+
     # Eye direction ------------------------------------------------------------------------------
 
     def _towards(self, x, y):
-        region = self.eye_view.region
-        if not region.width or not region.height:
-            return None
-        dx = (x - (region.x + region.width / 2)) / (region.width / 2)
-        dy = (y - (region.y + region.height / 2)) / (region.height / 2)
-        return math.tanh(dx * 1.3), math.tanh(dy * 1.3)
+        return self.eye_view.gaze_towards(x, y)
 
     def on_mouse_move(self, event: events.MouseMove):
         gaze = self._towards(event.screen_x, event.screen_y)
@@ -839,11 +441,11 @@ class ControlCentre(App):
         for action in self.ops:
             text.append(f"{action.key} ", style=f"bold {PURPLE}")
             text.append(f"{action.label.lower()}  ", style=DIM)
-        text.append("│ ", style=FAINT)
+        text.append("│ ", style=RULE)
         extra = (("c", "classic"),) if getattr(self.backend, "classic", False) else ()
         focus = (("p/b", "focus"),) if len(self.backend.instances) > 1 else ()
         tests = (("t", "tests"),) if not self.backend.demo and not getattr(self.backend, "replay", False) else ()
-        for key, label in (*focus, *extra, *tests, (":", "shell"), ("f", "filter"), ("m", "motion"), ("v", "quality"),
+        for key, label in (*focus, *extra, *tests, (":", "shell"), ("f", "filter"), ("m", "motion"), ("v", "quality"), ("w/i/u", "eye"),
                            ("?", "help"), ("q", "quit")):
             text.append(f"{key} ", style=f"bold {PURPLE}")
             text.append(f"{label}  ", style=DIM)
@@ -878,6 +480,54 @@ class ControlCentre(App):
         self.eye_view.set_quality(order[(order.index(self.eye_view.quality) + 1) % 3])
         self.notice(f"Animation quality: {self.eye_view.quality}.")
         self.top_bar.refresh()
+
+    def choose_theme(self, name):
+        save_theme(name)
+        self._stop_theme_showcase()
+        self._show_theme(name)
+
+    def _show_theme(self, name):
+        self.motion.set_theme(name)
+        self.notice(f"Eye theme · {name.title()}")
+        self.top_bar.refresh()
+
+    def action_cycle_theme(self):
+        try:
+            self.choose_theme(next_theme(self.motion.theme))
+        except OSError:
+            self.notice("Could not save the eye theme.")
+
+    def choose_scene(self, form=None, background=None):
+        form, background = form or self.motion.next_form, background or self.motion.background
+        save_scene(form, background)
+        changed = [name for name, now in ((form, self.motion.next_form), (background, self.motion.background)) if name != now]
+        self.motion.set_form(form)
+        self.motion.set_background(background)
+        if changed:
+            self.notice("Eye · " + " · ".join(name.title() for name in changed))
+        self.top_bar.refresh()
+
+    def action_cycle_scene(self, kind):
+        current = self.motion.next_form if kind == "form" else self.motion.background
+        try:
+            self.choose_scene(**{kind: following(kind, current)})
+        except OSError:
+            self.notice("Could not save the eye.")
+
+    def _stop_theme_showcase(self):
+        if self.theme_showcase is not None:
+            self.theme_showcase.stop()
+            self.theme_showcase = None
+
+    def action_theme_showcase(self):
+        if not self.backend.demo:
+            return
+        if self.theme_showcase is not None:
+            self._stop_theme_showcase()
+            self._show_theme(load_theme())
+            return
+        self._show_theme("original")
+        self.theme_showcase = self.set_interval(4.0, lambda: self._show_theme(next_theme(self.motion.theme)))
 
     def action_filter_log(self):
         order = tuple(LOG_FILTERS)
@@ -936,13 +586,14 @@ class ControlCentre(App):
             if self.recorder is not None:
                 self.shell_record("stop")
             self.shell.cancel()
+            self.shell.stop_jobs()
             self.exit()
 
     def _start(self, action, instance):
         if self.working:
             self.notice("Another action is still running.")
             return
-        self.working = True
+        self.working = self.action_worked = True
         self.alerts.expect(instance)
         if action.terminal:
             self._in_terminal(action, instance)
@@ -966,6 +617,7 @@ class ControlCentre(App):
                 except (KeyboardInterrupt, EOFError, SystemExit):
                     message = f"{action.label} interrupted. Check its status before retrying."
                 except Exception as error:
+                    self.action_worked = False
                     message = action_failure(action, error)
                     print(message)
                 finally:
@@ -994,6 +646,7 @@ class ControlCentre(App):
             result = action.run(instance, emit)
             message = result or f"{action.label} finished."
         except (Exception, SystemExit) as error:
+            self.action_worked = False
             message = action_failure(action, error)
         self.call_from_thread(self._finished, message)
 

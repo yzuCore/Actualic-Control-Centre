@@ -18,6 +18,10 @@ Claude's original simulated tour is included. Install the demo dependencies with
 go into maintenance, run tests and recover. You can try the controls in the demo without a bot
 checkout or Discord token.
 
+## Choose your eye
+
+Press **i** to change the eye’s form, **w** for its colours and **u** for what’s behind it. There are nine forms: human, feline, dragon, orb, lens, insect, planet, hologram and classic, which is the original eye. In the shell, `eye looks` lists ready-made combinations and `eye look classic` picks one. Your choice is saved, and the desktop window uses it the next time it opens.
+
 ## Extras
 
 For the optional desktop interface, run `python actualic_control_centre.py --bot-folder /path/to/Actualic-Bot` with your bot’s Python environment. It needs Tk support locally. Use **Terminal tools** to switch to the original interface.

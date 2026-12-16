@@ -67,6 +67,34 @@ class LocalScopeTests(TestCase):
             with self.assertRaises(ValueError):
                 check_self_hosted(folder)
 
+class EyeTests(TestCase):
+    def test_every_form_and_background_draws_without_a_bot_folder(self):
+        from terminal_ui.eye import Look, render
+        from terminal_ui.eye_preferences import BACKGROUNDS, FORMS
+
+        self.assertIn("classic", FORMS)
+        pictures = {render(47, 15, Look(form=form)).rgb.tobytes() for form in FORMS}
+        self.assertEqual(len(pictures), len(FORMS))
+        for background in BACKGROUNDS[2:]:
+            for form in ("human", "classic"):
+                frame = render(47, 15, Look(form=form, background=background), 1.5)
+                self.assertEqual(frame.chars.shape, (15, 47))
+
+    def test_the_shell_changes_and_saves_the_eye(self):
+        import os
+        import subprocess
+        import sys
+        from tempfile import TemporaryDirectory
+
+        runner = Path(__file__).with_name("actualic_control_centre_terminal.py")
+        with TemporaryDirectory() as folder:
+            env = dict(os.environ, ACTUALIC_EYE_PREFERENCES=str(Path(folder) / "eye"))
+            env.pop("PYTHONPATH", None)
+            subprocess.run([sys.executable, "-B", str(runner), "--demo", "--shell", "-c", "eye look classic"],
+                           cwd=folder, env=env, capture_output=True, check=True, timeout=15)
+            self.assertEqual((Path(folder) / "eye-scene").read_text(encoding="utf-8").split(), ["classic", "none"])
+
+
 class StandaloneDemoTests(TestCase):
     def test_demo_shell_needs_no_bot_folder(self):
         import os
