@@ -1,4 +1,4 @@
-"""Open the original terminal interface for a local Actualic-Bot checkout."""
+"""Open the original terminal interface for a local Actualic checkout."""
 
 import argparse
 import base64
@@ -17,7 +17,7 @@ OFFICIAL_APPS = {b"1547018483940982844", b"1575483811410616351"}
 def bot_folder(folder):
     folder = Path(folder).expanduser().resolve()
     if not all((folder / name).is_file() for name in ("bot.py", "management/control_centre/live.py")):
-        raise ValueError("Choose your self-hosted Actualic-Bot folder containing bot.py.")
+        raise ValueError("Choose your self-hosted Actualic folder containing bot.py.")
     return folder
 
 
@@ -61,7 +61,7 @@ def local_backend(folder):
 def find_bot_folder(folder):
     if folder is not None:
         return bot_folder(folder)
-    candidates = [Path.cwd(), PROJECT.parent / "Actualic-Bot", PROJECT / "Actualic-Bot"]
+    candidates = [Path.cwd(), *(place / name for place in (PROJECT.parent, PROJECT) for name in ("Actualic", "Actualic-Bot"))]
     try:
         saved = PREFERENCE.read_text(encoding="utf-8").strip()
         if saved:
@@ -74,8 +74,8 @@ def find_bot_folder(folder):
         except ValueError:
             continue
     if not sys.stdin.isatty():
-        raise ValueError("Pass --bot-folder with the path to your self-hosted Actualic-Bot checkout.")
-    answer = input("Path to your self-hosted Actualic-Bot folder > ").strip().strip('"')
+        raise ValueError("Pass --bot-folder with the path to your self-hosted Actualic checkout.")
+    answer = input("Path to your self-hosted Actualic folder > ").strip().strip('"')
     if not answer:
         raise ValueError("No bot folder selected.")
     folder = bot_folder(answer)

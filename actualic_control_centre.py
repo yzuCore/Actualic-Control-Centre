@@ -448,7 +448,7 @@ class ControlCentre:
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="actualic-control-centre")
-    parser.add_argument("--bot-folder", type=Path, default=Path.cwd(), help="Actualic-Bot source folder")
+    parser.add_argument("--bot-folder", type=Path, default=Path.cwd(), help="Actualic source folder")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--demo", action="store_true", help="Simulated activity")
     parser.add_argument("--reduced-motion", action="store_true")
@@ -465,7 +465,7 @@ def main(argv=None):
             try:
                 folder = bot_folder(args.bot_folder)
             except ValueError:
-                selected = filedialog.askdirectory(parent=window, title="Choose your Actualic-Bot folder", mustexist=True)
+                selected = filedialog.askdirectory(parent=window, title="Choose your Actualic folder", mustexist=True)
                 if not selected:
                     window.destroy()
                     return 0
