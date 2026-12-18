@@ -20,11 +20,13 @@ from terminal_ui.animator import AMBER, STYLES, Animator
 from .eye_preferences import following, load_scene, load_theme, next_theme, save_scene, save_theme
 from .eye_widget import EyeView
 from terminal_ui.animator import Style as EyeStyle
+from terminal_ui.accounts import ViewOnly
 from terminal_ui.alerts import Alerts
 from terminal_ui.diagnostic_events import describe_event, parse_event
 from terminal_ui.backend import Back, LogLine, failure_message
 from terminal_ui.shell import Shell
-from terminal_ui.status import Mood, classify, size
+from terminal_ui.signal_lost.story import PupilHold, is_phrase, real_game, signal_lines
+from terminal_ui.status import CHECKS_FLASH, Mood, classify, size
 from terminal_ui.widgets import (
     BG,
     PANEL,
@@ -79,6 +81,13 @@ class AppHost:
 
     def actions(self):
         return self.app.ops
+
+    def sign_out(self):
+        accounts = self.app.accounts
+        if accounts is None:
+            return "There's no sign-in here, so there's nothing to forget."
+        return ("This PC is forgotten. The next start asks for your password." if accounts.forget()
+                else "This PC wasn't remembered. The next start asks for your password anyway.")
 
     def refresh(self):
         pass  # the control centre polls on its own
@@ -163,15 +172,22 @@ class ControlCentre(App):
         Binding("w", "cycle_theme", "Eye theme", show=False),
         Binding("i", "cycle_scene('form')", "Eye form", show=False),
         Binding("u", "cycle_scene('background')", "Eye background", show=False),
+        Binding("h", "full_eye", "Full-screen eye", show=False),
         Binding("f", "filter_log", "Filter log", show=False),
         Binding("colon,grave_accent", "open_shell", "Shell", show=False),
     ]
 
-    def __init__(self, backend, reduced_motion=False, quality=None, record=False):
+    def __init__(self, backend, reduced_motion=False, quality=None, record=False, accounts=None):
         super().__init__()
+        self.accounts = accounts  # who may sign in; None where no sign-in is needed
+        self.person = None
         self.backend = backend
         self.ops = backend.actions()
         self.motion = Animator()
+        self.pupil_hold = PupilHold()
+        self.signal_via = None
+        self.game_process = None
+        self.signal_waiting = False
         self.motion.style = EyeStyle(STYLES[Mood.OFFLINE].iris, 0.0, 1.4)  # starts shut, then wakes
         self.motion.reduced_motion = reduced_motion
         self.motion.set_theme(load_theme(), immediately=True)
@@ -192,6 +208,7 @@ class ControlCentre(App):
         self.follow = backend.demo  # the demo tour moves the eye to whatever changed
         self.snaps = {}
         self.github_states = {}
+        self.checks_flash = {}  # instance -> monotonic time the amber flash ends
         self.local_tests = {}
         self.cards = {name: Card(name) for name in backend.instances}
         self.working = False
@@ -234,6 +251,44 @@ class ControlCentre(App):
         yield Static(self._keys_text(), id="keys")
 
     def on_mount(self):
+        self._layout_classes(self.size.width, self.size.height)
+        if self.accounts is None:
+            self.begin()
+            return
+        remembered = self._recall()
+        if remembered:
+            self.signed_in(remembered, remembered=True)
+            return
+        from .sign_in import SignInScreen
+
+        fixed = None if self.eye_view.auto_quality else self.eye_view.quality
+        self.push_screen(SignInScreen(self.accounts, self.motion.reduced_motion, fixed), self.signed_in)
+
+    def _recall(self):
+        try:
+            return self.accounts.recall()
+        except Exception:  # a broken remembered file only means signing in as usual
+            return None
+
+    def signed_in(self, person, remembered=False):
+        if person is None:
+            self.exit()
+            return
+        self.person = person
+        if person[1] != "owner":
+            self.backend = ViewOnly(self.backend)
+            self.ops = []
+            self.shell = Shell(self.backend, AppHost(self))
+        self.begin()
+        self.query_one("#keys", Static).update(self._keys_text())
+        if remembered:
+            self.notice(f"Signed in as {person[0]} (this PC is remembered; sign out forgets it).")
+            return
+        self.notice(f"Signed in as {person[0]}. Press ? for keys." if person[1] == "owner"
+                    else f"Signed in as {person[0]}. You can look at everything, but not change it.")
+
+    def begin(self):
+        """Start watching. Nothing is read from a bot, and no action key works, before this."""
         for action in self.ops:
             self.bind(action.key, f"run('{action.key}')", description=action.label, show=False)
         if self.backend.demo:
@@ -252,13 +307,14 @@ class ControlCentre(App):
             self.notice(self.shell_record("start"))
         self.set_interval(getattr(self.backend, "poll_interval", 2.0), self.poll)
         self.set_interval(1.0, self._clock)
+        self.set_interval(0.25, self._blink)
+        self.set_interval(0.1, self._pupil_tick)
         if not self.backend.demo and not getattr(self.backend, "replay", False):
             self.bind("t", "regression_tests", show=False)
         if getattr(self.backend, "github_checks", None) is not None:
             self.set_interval(120, self.poll_github)
             self.poll_github()
         self.poll()
-        self._layout_classes(self.size.width, self.size.height)
 
     # Polling ------------------------------------------------------------------------------------
 
@@ -283,6 +339,9 @@ class ControlCentre(App):
                 branch = "main" if name == "production" else "development"
                 self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", name,
                                        f"GitHub tests failed on {branch}.", True))
+                self.checks_flash[name] = time.monotonic() + CHECKS_FLASH
+            elif state != "failed":
+                self.checks_flash.pop(name, None)
         self.github_states.update(states)
         self._refresh_panels()
 
@@ -378,6 +437,11 @@ class ControlCentre(App):
             self.local_tests.pop(instance, None)
         self._refresh_panels()
 
+    def _blink(self):
+        now = time.monotonic()
+        if any(ends > now - 1 for ends in self.checks_flash.values()):  # one more redraw settles it back
+            self._refresh_panels()
+
     def _clock(self):
         self.top_bar.refresh()
         self._refresh_panels()
@@ -420,6 +484,8 @@ class ControlCentre(App):
         gaze = self._towards(event.screen_x, event.screen_y)
         if gaze:
             self.motion.point(*gaze)
+        if self.pupil_hold.progress() is not None and not self._on_pupil(event.screen_x, event.screen_y):
+            self.pupil_hold.release()
 
     def _glance_at_log(self):
         log = self.log_view.region
@@ -445,7 +511,7 @@ class ControlCentre(App):
         extra = (("c", "classic"),) if getattr(self.backend, "classic", False) else ()
         focus = (("p/b", "focus"),) if len(self.backend.instances) > 1 else ()
         tests = (("t", "tests"),) if not self.backend.demo and not getattr(self.backend, "replay", False) else ()
-        for key, label in (*focus, *extra, *tests, (":", "shell"), ("f", "filter"), ("m", "motion"), ("v", "quality"), ("w/i/u", "eye"),
+        for key, label in (*focus, *extra, *tests, (":", "shell"), ("f", "filter"), ("m", "motion"), ("v", "quality"), ("w/i/u", "eye"), ("h", "full-screen eye"),
                            ("?", "help"), ("q", "quit")):
             text.append(f"{key} ", style=f"bold {PURPLE}")
             text.append(f"{label}  ", style=DIM)
@@ -463,6 +529,91 @@ class ControlCentre(App):
 
     def action_select(self, name):
         self.select_instance(name, manual=True)
+
+    def action_full_eye(self):
+        from .eye_screen import EyeScreen
+
+        self._stop_theme_showcase()
+        self.push_screen(EyeScreen(self.motion, resting=self.eye_view, label=self.selected))
+
+    @on(events.Click, "EyeView")
+    def eye_clicked(self, event):
+        if event.chain == 2 and len(self.screen_stack) == 1:
+            self.action_full_eye()
+
+    @on(events.MouseDown, "EyeView")
+    def eye_pressed(self, event):
+        if self._on_pupil(event.screen_x, event.screen_y):
+            self.pupil_hold.press()
+
+    def on_mouse_up(self, event: events.MouseUp):
+        self.pupil_hold.release()
+
+    def _pupil_tick(self):
+        held = self.pupil_hold.progress()
+        if held is None:
+            return
+        self.motion.constrict(held)
+        if self.pupil_hold.woke():
+            self.signal_detected("pupil")
+
+    def _on_pupil(self, x, y):
+        return self.eye_view.pupil_at(x, y)
+
+    def signal_detected(self, via="shell"):
+        if self.signal_waiting or len(self.screen_stack) > 1:
+            return
+        self.signal_waiting = True
+        self.signal_via = via
+        for delay, level, text in zip((0.0, 0.9, 1.8, 3.0), ("WARNING", "WARNING", "CRITICAL", "WARNING"),
+                                      signal_lines()):
+            show = partial(self.write_log, LogLine(time.strftime("%H:%M:%S"), level, None, text, True))
+            if delay:
+                self.set_timer(delay, show)
+            else:
+                show()  # Textual's timers can't take a zero delay.
+        self.set_timer(3.3, self._ask_signal)
+
+    def _ask_signal(self):
+        from .signal_lost.screen import SignalPrompt
+
+        if len(self.screen_stack) > 1:
+            self.signal_waiting = False
+            return
+        self.push_screen(SignalPrompt(), self._signal_answered)
+
+    def _signal_answered(self, yes):
+        from .signal_lost.screen import SignalLostScreen
+
+        if not yes:
+            self.signal_waiting = False
+            self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", None, "[!] connection refused"))
+            return
+        game = real_game() if self.signal_via == "pupil" else None
+        if game is not None and self._open_game(game):
+            return
+        self.push_screen(SignalLostScreen(reduced_motion=self.motion.reduced_motion, on_leave=self._signal_left))
+
+    def _open_game(self, game):
+        try:
+            self.game_process = subprocess.Popen([str(game), "--xr-mode", "off"], cwd=game.parent)
+        except OSError:
+            return False
+        self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", None, "[!] connection established", True))
+        self.game_timer = self.set_interval(1.0, self._game_closed)
+        return True
+
+    def _game_closed(self):
+        if self.game_process is not None and self.game_process.poll() is not None:
+            self.game_process = None
+            self.game_timer.stop()
+            self._signal_left(True)
+
+    def _signal_left(self, finished):
+        self.signal_waiting = False
+        if finished:
+            self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", None, "[?] they can see you now", True))
+            self.motion.look_at(-0.9, 0.7, seconds=6)
 
     def action_help(self):
         self.push_screen(HelpScreen())
@@ -688,6 +839,11 @@ class ControlCentre(App):
 
     def submit_shell(self, line):
         if not line:
+            return
+        if is_phrase(line) and not self.shell_busy:
+            self.shell_write(Text(f"{self.selected} › {line}", style=PURPLE))
+            self.close_shell()
+            self.signal_detected("shell")
             return
         if self.shell_busy:
             if line == "cancel":
