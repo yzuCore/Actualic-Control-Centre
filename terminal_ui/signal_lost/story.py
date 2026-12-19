@@ -78,7 +78,11 @@ def signal_lines(rng=random):
             "[?] Establish connection? [Y/N]"]
 
 
-def real_game(root=Path(__file__).resolve().parents[3]):
+# This checkout's folder: terminal_ui/signal_lost/story.py sits two folders inside it.
+CHECKOUT = Path(__file__).resolve().parents[2]
+
+
+def real_game(root=CHECKOUT):
     """The full Station 7 build, if it sits in a Station7-VR folder beside this checkout."""
     name = "station7.exe" if sys.platform == "win32" else "station7.x86_64"
     path = Path(root).parent / "Station7-VR" / "build" / name
