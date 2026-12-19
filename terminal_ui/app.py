@@ -731,7 +731,7 @@ class ControlCentre(App):
 
         if isinstance(self.screen, ChatScreen):
             return
-        if self.chat_hub.client is None and self.chat_hub.ready():
+        if self.chat_hub.client is None:  # says so itself when the global chat isn't online
             self.chat_hub.start()
         self.push_screen(ChatScreen(self.chat_hub), lambda _: self._keys_refresh())
 

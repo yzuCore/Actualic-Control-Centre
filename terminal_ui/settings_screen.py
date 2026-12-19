@@ -1,6 +1,6 @@
-"""The Control Centre's settings page: your chat profile and picture, the room, the eye, motion and sound.
+"""The Control Centre's settings page: your chat profile and picture, the chat, the eye, motion and sound.
 
-Nothing changes until Save. The room key is never shown back; leaving its box empty keeps the saved one.
+Nothing changes until Save.
 """
 
 import json
@@ -108,7 +108,6 @@ class SettingsScreen(ModalScreen):
         super().__init__()
         self.home = home
         self.chat = profile.load(home)
-        self.key = profile.load_key(home)
         self.app_values = load_app_settings(home)
         if motion is not None:
             self.app_values["reduced_motion"] = motion
@@ -141,20 +140,14 @@ class SettingsScreen(ModalScreen):
             yield Static(id="picture-said", classes="hint")
 
             yield Static("CHAT", classes="section")
-            yield Label("Room address")
-            yield Input(self.chat["address"], id="address", placeholder="192.168.1.20:8770 or tls://chat.example.com")
-            yield Label("Room key")
-            hint = (f"Saved ({profile.hidden(self.key)}). Leave empty to keep it." if self.key
-                    else "The key the room's host gave you")
-            yield Input(id="key", password=True, placeholder=hint, max_length=200)
             with Horizontal(classes="switch-row"):
                 yield Switch(self.chat["autoconnect"], id="autoconnect")
                 yield Static("Join the chat when the Control Centre opens")
             with Horizontal(classes="switch-row"):
                 yield Switch(self.chat["notify"], id="notify")
                 yield Static("Show new messages on the main screen")
-            yield Static("To host a room on this PC: py -m terminal_ui.chat serve --lan",
-                         classes="hint")
+            yield Static("Everyone using the Control Centre shares the global chat. For a private one, type "
+                         "/private in the chat and give its code to the people you want in.", classes="hint")
 
             yield Static("EYE", classes="section")
             yield Label("Theme")
@@ -219,24 +212,18 @@ class SettingsScreen(ModalScreen):
     @on(Button.Pressed, "#save")
     def action_save(self):
         value = lambda selector, kind=Input: self.query_one(selector, kind).value  # noqa: E731
-        key = value("#key").strip()
         result = {
             "chat": {"name": value("#name"), "colour": value("#colour", Select), "avatar": self.avatar,
-                     "address": value("#address"), "autoconnect": value("#autoconnect", Switch),
-                     "notify": value("#notify", Switch)},
-            "key": key or None,
+                     "autoconnect": value("#autoconnect", Switch), "notify": value("#notify", Switch)},
             "eye": (value("#theme", Select), value("#form", Select), value("#background", Select)),
             "app": {"reduced_motion": value("#reduced-motion", Switch), "quality": value("#quality", Select),
                     "strange_sounds": value("#strange-sounds", Switch)},
         }
         try:
             result["chat"] = profile.save(result["chat"], self.home)
-            if key:
-                profile.save_key(key, self.home)
             result["app"] = save_app_settings(result["app"], self.home)
         except OSError as error:
             self.notify(f"Couldn't save the settings ({error.strerror or type(error).__name__}).", severity="error")
             return
-        result["chat_changed"] = (bool(key) or any(result["chat"][k] != self.chat[k]
-                                                   for k in ("name", "colour", "avatar", "address")))
+        result["chat_changed"] = any(result["chat"][k] != self.chat[k] for k in ("name", "colour", "avatar"))
         self.dismiss(result)

@@ -1,4 +1,8 @@
-"""The chat screen: messages with each person's picture, who's here, and a line to type on."""
+"""The chat screen: messages with each person's picture, who's here, and a line to type on.
+
+It opens in the global chat. Typed commands switch to a private chat and back: /private makes one, /join CODE
+joins one, /global returns, /code shows the current private chat's code again.
+"""
 
 from datetime import datetime
 import time
@@ -13,12 +17,16 @@ from textual.widgets import Input, RichLog, Static
 
 from ..palette import AMBER, BG, CYAN, DIM, FAINT, GREEN, LINE, LINE_HI, PANEL, PURPLE, RAISED, RED, RULE, TEXT
 from .avatars import render
-from .protocol import MAX_TEXT
+from .protocol import GLOBAL, MAX_TEXT
 
 COLOURS = {"purple": PURPLE, "amber": AMBER, "green": GREEN, "cyan": CYAN, "red": RED, "text": TEXT}
 STATES = {"connected": (GREEN, "●"), "connecting": (AMBER, "◌"), "offline": (RED, "○"), "refused": (RED, "×"),
           "off": (FAINT, "○")}
 GROUP_SECONDS = 180  # messages from one person this close together share a picture
+HELP = ("/private  make a private chat and get its code to share\n"
+        "/join CODE  join a private chat\n"
+        "/global  back to the global chat\n"
+        "/code  show this private chat's code again")
 
 
 def colour(name):
@@ -73,9 +81,11 @@ class ChatScreen(Screen):
         with Horizontal(id="chat-body"):
             yield self.log_view
             yield self.people_view
-        yield Input(id="say", placeholder="Say something · Enter sends · Esc goes back", max_length=MAX_TEXT)
+        yield Input(id="say", placeholder="Say something · /private for a private chat · Esc goes back",
+                    max_length=MAX_TEXT)
         keys = Text()
-        for key, words in (("enter", "send"), ("f2", "settings"), ("ctrl+r", "reconnect"), ("esc", "back")):
+        for key, words in (("enter", "send"), ("/private", "new private chat"), ("/join", "code"),
+                           ("/global", "global"), ("f2", "settings"), ("esc", "back")):
             keys.append(f"{key} ", style=f"bold {PURPLE}")
             keys.append(f"{words}  ", style=DIM)
         yield Static(keys, id="chat-keys")
@@ -99,6 +109,9 @@ class ChatScreen(Screen):
     def redraw(self):
         self.log_view.clear()
         self.last = None
+        if self.hub.code != GLOBAL:
+            self.log_view.write(self.code_line(self.hub.code))
+            self.log_view.write(Text(""))
         if not self.hub.messages:
             self.log_view.write(Text("No messages yet. Say hello.", style=FAINT))
         for message in self.hub.messages:
@@ -133,7 +146,7 @@ class ChatScreen(Screen):
         tint, mark = STATES.get(state, STATES["off"])
         line = Text()
         line.append(f"{mark} ", style=f"bold {tint}")
-        line.append(self.hub.room or "Chat", style=f"bold {TEXT}")
+        line.append(self.hub.room or ("Private chat" if self.hub.code != GLOBAL else "Global"), style=f"bold {TEXT}")
         line.append(f"  {self.hub.status.get('words', '')}", style=DIM)
         self.query_one("#chat-top", Static).update(line)
         self.log_view.border_title = f"CHAT · {self.hub.room}" if self.hub.room else "CHAT"
@@ -143,8 +156,9 @@ class ChatScreen(Screen):
             self.redraw()
         elif kind == "message":
             if self.last is None and len(self.hub.messages) == 1:
-                self.log_view.clear()
-            self.add(data)
+                self.redraw()  # replaces "No messages yet", keeping a private chat's code at the top
+            else:
+                self.add(data)
         elif kind in ("joined", "left"):
             self.show_people()
             note = Text(f"{data['name']} {'joined' if kind == 'joined' else 'left'}", style=FAINT)
@@ -158,10 +172,70 @@ class ChatScreen(Screen):
             if data.get("state") in ("off", "refused", "offline"):
                 self.show_people()
 
+    def note(self, words, style=DIM):
+        self.log_view.write(Text(words, style=style))
+        self.last = None
+
+    def command(self, text):
+        """A /command typed in the chat. Returns whether it was one."""
+        word, _, rest = text.partition(" ")
+        word = word.lower()
+        if word == "/private":
+            code = self.hub.new_private()
+            self.notify("Private chat made. " + ("Its code is copied, ready to paste." if self.copy(code)
+                                                 else "Its code is at the top of the chat."), timeout=4)
+        elif word == "/join":
+            if not rest.strip():
+                last = self.hub.last_private()
+                if not last:
+                    self.note("Type the code after /join, like /join Ab3dE-f9GhJ2kL.", AMBER)
+                    return True
+                rest = last
+            try:
+                self.notify(self.hub.join_private(rest), timeout=2)
+            except ValueError as error:
+                self.note(str(error), AMBER)
+        elif word == "/global":
+            self.notify(self.hub.go_global(), timeout=2)
+        elif word == "/code":
+            if self.hub.code == GLOBAL:
+                self.note("This is the global chat; it has no code. /private makes a private one.", DIM)
+            else:
+                self.show_code(self.hub.code)
+        elif word in ("/help", "/?"):
+            self.note(HELP)
+        else:
+            return False
+        return True
+
+    def copy(self, code):
+        try:
+            self.app.copy_to_clipboard(code)
+            return True
+        except Exception:  # not every terminal lets an app set the clipboard
+            return False
+
+    @staticmethod
+    def code_line(code):
+        words = Text("🔒 Private chat · code ", style=GREEN)
+        words.append(code, style=f"bold {TEXT}")
+        words.append("\nAnyone with the code can join, so only give it to people you want in. /global goes back.",
+                     style=DIM)
+        return words
+
+    def show_code(self, code):
+        self.log_view.write(self.code_line(code))
+        self.last = None
+        if self.copy(code):
+            self.notify("Code copied.", timeout=2)
+
     @on(Input.Submitted, "#say")
     async def send(self, event):
         text = event.value.strip()
         if not text:
+            return
+        if text.startswith("/") and self.command(text):
+            event.input.value = ""
             return
         try:
             await self.hub.say(text)

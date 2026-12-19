@@ -5,12 +5,17 @@ anything unexpected is dropped rather than shown.
 """
 
 import json
+import os
 import re
 import unicodedata
 
 from .avatars import clean_avatar
 
 PORT = 8770
+GLOBAL = "global"
+# Where the global chat lives. Empty until it's hosted; ACTUALIC_CHAT_SERVER points a PC at another server.
+SERVER = ""
+CODE = re.compile(r"[A-Za-z0-9_-]{8,64}")
 MAX_LINE = 16 * 1024  # bytes in one line; a custom picture is about 450
 MAX_TEXT = 500
 MAX_NAME = 24
@@ -49,6 +54,17 @@ def clean_name(value):
 
 def clean_colour(value):
     return value if value in COLOURS else "purple"
+
+
+def clean_code(value):
+    """A private chat code as typed (spaces and a pasted quote or two forgiven), or "" if it can't be one."""
+    code = value.strip().strip("'\"").strip() if isinstance(value, str) else ""
+    return code if CODE.fullmatch(code) else ""
+
+
+def server_address(saved=""):
+    """The chat server to use: this PC's own choice if it has one, else the global one."""
+    return (os.environ.get("ACTUALIC_CHAT_SERVER") or saved or SERVER).strip()
 
 
 def encode(message):

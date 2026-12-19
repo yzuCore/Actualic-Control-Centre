@@ -1,4 +1,4 @@
-"""The Control Centre chat: the protocol, pictures, the room, the profile, and the chat and settings screens."""
+"""The Control Centre chat: the protocol, pictures, global and private chats, the profile, and the screens."""
 
 import asyncio
 import importlib.util
@@ -12,10 +12,13 @@ from unittest import mock
 from terminal_ui.chat import avatars, profile
 from terminal_ui.chat.client import ChatClient, parse_address
 from terminal_ui.chat.hub import ChatHub
-from terminal_ui.chat.protocol import MAX_LINE, ProtocolError, clean_name, clean_text, decode, encode
-from terminal_ui.chat.server import Room, serve
+from terminal_ui.chat.protocol import (
+    GLOBAL, MAX_LINE, ProtocolError, clean_code, clean_name, clean_text, decode, encode, server_address,
+)
+from terminal_ui.chat.server import MAX_PER_ADDRESS, Lobby, serve
 
-KEY = "a-room-key-for-tests"
+KEY = "a-private-code-for-tests"
+CODE = "Private-Code_123"
 HAS_UI = all(importlib.util.find_spec(name) for name in ("textual", "numpy"))
 
 
@@ -55,7 +58,17 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ProtocolError):
             encode({"type": "say", "text": "x" * MAX_LINE})
 
-    def test_room_addresses_are_read_or_explained(self):
+    def test_private_codes_and_the_server_address_are_read_carefully(self):
+        self.assertEqual(clean_code(f'  "{CODE}" '), CODE)
+        for bad in ("short", "has spaces in it", "x" * 65, "semi;colon-here", None):
+            with self.subTest(bad=bad):
+                self.assertEqual(clean_code(bad), "")
+        with mock.patch.dict(os.environ, {"ACTUALIC_CHAT_SERVER": "tls://mine.example:9000"}):
+            self.assertEqual(server_address("saved:1"), "tls://mine.example:9000")
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(server_address("saved:1"), "saved:1")
+
+    def test_server_addresses_are_read_or_explained(self):
         self.assertEqual(parse_address("192.168.1.20"), ("192.168.1.20", 8770, False))
         self.assertEqual(parse_address("chat.example.com:9000"), ("chat.example.com", 9000, False))
         self.assertEqual(parse_address("tls://chat.example.com"), ("chat.example.com", 8770, True))
@@ -108,22 +121,22 @@ class ProfileTests(TempHome):
         (self.home / "chat.json").write_text("[1, 2]", encoding="utf-8")
         self.assertEqual(profile.load(self.home)["avatar"], avatars.DEFAULT)
 
-    def test_room_key_is_locked_at_rest_and_never_shown_whole(self):
+    def test_private_code_is_locked_at_rest_and_never_shown_whole(self):
         profile.save_key(KEY, self.home, lock=FakeLock())
-        stored = (self.home / "chat-room-key").read_text(encoding="utf-8")
+        stored = (self.home / "chat-private-code").read_text(encoding="utf-8")
         self.assertTrue(stored.startswith("dpapi:"))
         self.assertNotIn(KEY, stored)
         self.assertEqual(profile.load_key(self.home, lock=FakeLock()), KEY)
-        self.assertEqual(profile.hidden(KEY), "a-r…ts")
+        self.assertEqual(profile.hidden(KEY), "a-p…ts")
         profile.save_key("", self.home, lock=FakeLock())
         self.assertEqual(profile.load_key(self.home, lock=FakeLock()), "")
 
 
 class RoomCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.room = Room(KEY, "Test", wrong_key_delay=0)
+        self.lobby = Lobby()
         opened = asyncio.get_running_loop().create_future()
-        self.server = asyncio.create_task(serve(self.room, "127.0.0.1", 0, ready=opened.set_result))
+        self.server = asyncio.create_task(serve(self.lobby, "127.0.0.1", 0, ready=opened.set_result))
         self.port = (await opened).sockets[0].getsockname()[1]
         self.clients = []
 
@@ -133,9 +146,9 @@ class RoomCase(unittest.IsolatedAsyncioTestCase):
             task.cancel()
         self.server.cancel()
 
-    async def join(self, name, key=KEY):
+    async def join(self, name, room=GLOBAL):
         heard = []
-        client = ChatClient(f"127.0.0.1:{self.port}", key, {"name": name, "avatar": "citrus", "colour": "amber"},
+        client = ChatClient(f"127.0.0.1:{self.port}", room, {"name": name, "avatar": "citrus", "colour": "amber"},
                             lambda kind, data: heard.append((kind, data)))
         self.clients.append((client, asyncio.create_task(client.run())))
         for _ in range(100):
@@ -161,12 +174,36 @@ class RoomTests(RoomCase):
         self.assertEqual([(m["name"], m["text"], m["avatar"]) for m in said], [("Ann", "hello there", "citrus")])
         self.assertTrue(any(kind == "joined" and data["name"] == "ann 2" for kind, data in ann_heard))
 
-    async def test_a_wrong_key_is_refused_and_does_not_retry(self):
-        client, heard = await self.join("Mallory", key="not the right key")
+    async def test_private_chats_are_apart_from_global_and_vanish_when_empty(self):
+        ann, ann_heard = await self.join("Ann")
+        bea, bea_heard = await self.join("Bea", room=CODE)
+        cat, _ = await self.join("Cat", room=CODE)
+        await bea.say("just us")
+        await self.settle()
+        self.assertFalse(any(kind == "message" for kind, _ in ann_heard))
+        welcome = next(data for kind, data in bea_heard if kind == "welcome")
+        self.assertEqual((welcome["room"], welcome["private"]), ("Private chat", True))
+        self.assertNotIn(CODE, self.lobby.rooms)  # only a fingerprint of the code is kept
+        self.assertEqual(len(self.lobby.rooms), 2)
+        bea.stop()
+        cat.stop()
+        await self.settle()
+        self.assertEqual(list(self.lobby.rooms), [GLOBAL])
+
+    async def test_a_bad_code_is_refused_and_does_not_retry(self):
+        client, heard = await self.join("Mallory", room="no")
         await self.settle()
         self.assertTrue(client.refused)
-        self.assertEqual(heard[-1][1]["words"], "That room key isn't right.")
-        self.assertEqual(self.room.people(), [])
+        self.assertIn("code isn't right", heard[-1][1]["words"])
+        self.assertEqual(self.lobby.global_room.people(), [])
+
+    async def test_one_connection_cannot_open_endless_chat_windows(self):
+        for n in range(MAX_PER_ADDRESS):
+            await self.join(f"Tab {n}")
+        extra, heard = await self.join("One too many")
+        await self.settle()
+        self.assertTrue(extra.refused)
+        self.assertIn("Too many", heard[-1][1]["words"])
 
     async def test_newcomers_see_history_and_fast_talkers_slow_down(self):
         ann, ann_heard = await self.join("Ann")
@@ -199,10 +236,25 @@ class HubTests(TempHome):
         hub._event("message", {"name": "Bea", "text": "seen", "at": 3.0})
         self.assertEqual((hub.unread, len(hub.messages)), (1, 3))
 
-    def test_joining_without_an_address_or_key_explains_what_to_do(self):
+    def test_with_no_chat_server_it_says_so_instead_of_trying(self):
         hub = ChatHub(home=self.home)
-        self.assertIn("settings", hub.start())
+        with mock.patch.dict(os.environ, {"ACTUALIC_CHAT_SERVER": ""}), \
+                mock.patch("terminal_ui.chat.hub.server_address", return_value=""):
+            self.assertIn("isn't online", hub.start())
         self.assertEqual(hub.status["state"], "off")
+
+    def test_a_new_private_chat_is_joined_and_remembered(self):
+        started = []
+        hub = ChatHub(home=self.home)
+        hub.start = lambda: started.append(hub.code) or "joining"
+        with mock.patch.object(profile, "_lock", return_value=FakeLock()):
+            code = hub.new_private()
+            self.assertEqual(hub.last_private(), code)
+        self.assertEqual((started, len(code) >= 16), ([code], True))
+        with self.assertRaises(ValueError):
+            hub.join_private("nope")
+        hub.go_global()
+        self.assertEqual(started[-1], GLOBAL)
 
 
 @unittest.skipUnless(HAS_UI, "textual and numpy aren't installed")
@@ -223,7 +275,7 @@ class ScreenTests(TempHome):
                 await pilot.press("j")
                 await pilot.pause(0.3)
                 self.assertIsInstance(app.screen, ChatScreen)
-                self.assertIn("settings", str(app.screen.query_one("#chat-top").render()))
+                self.assertIn("Global", str(app.screen.query_one("#chat-top").render()))
                 await pilot.press("escape")
                 await pilot.pause(0.2)
                 self.assertNotIsInstance(app.screen, ChatScreen)

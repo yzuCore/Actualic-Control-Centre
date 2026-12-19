@@ -1,7 +1,7 @@
-"""Your chat profile and room settings, kept beside the eye's preferences.
+"""Your chat profile, kept beside the eye's preferences.
 
-The room key is a secret, so it lives in a file of its own: locked to this Windows account where Windows can,
-and readable only by you elsewhere. It's never shown back in full.
+The last private chat's code is a secret, so it lives in a file of its own: locked to this Windows account where
+Windows can, and readable only by you elsewhere. "address" is only for a PC that uses its own chat server.
 """
 
 import base64
@@ -50,8 +50,11 @@ def _lock():
     return default_lock()
 
 
-def save_key(key, home=None, lock="default"):
-    path = Path(home or folder()) / "chat-room-key"
+CODE_FILE = "chat-private-code"
+
+
+def save_key(key, home=None, lock="default", name=CODE_FILE):
+    path = Path(home or folder()) / name
     if not key:
         path.unlink(missing_ok=True)
         return
@@ -63,8 +66,8 @@ def save_key(key, home=None, lock="default"):
         path.chmod(0o600)
 
 
-def load_key(home=None, lock="default"):
-    path = Path(home or folder()) / "chat-room-key"
+def load_key(home=None, lock="default", name=CODE_FILE):
+    path = Path(home or folder()) / name
     try:
         text = path.read_text(encoding="utf-8").strip()
     except OSError:
@@ -80,5 +83,5 @@ def load_key(home=None, lock="default"):
 
 
 def hidden(key):
-    """How the key is shown on screen: enough to recognise, not enough to use."""
+    """How a code is shown in passing: enough to recognise, not enough to use."""
     return "" if not key else f"{key[:3]}…{key[-2:]}" if len(key) > 8 else "•" * len(key)

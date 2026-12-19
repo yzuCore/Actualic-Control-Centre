@@ -1,7 +1,8 @@
 """The app's side of the chat: one connection that keeps going while the chat screen is closed.
 
-It holds the recent messages and who's here, counts what arrived unseen, and tells whoever is listening (the
-chat screen, the notice line) when anything changes.
+It starts in the global chat, can switch to a private chat by its code and back, holds the recent messages and
+who's here, counts what arrived unseen, and tells whoever is listening (the chat screen, the notice line) when
+anything changes.
 """
 
 import asyncio
@@ -9,6 +10,8 @@ from collections import deque
 
 from . import profile
 from .client import ChatClient
+from .protocol import GLOBAL, clean_code, server_address
+from .server import new_code
 
 KEPT = 200
 
@@ -18,7 +21,8 @@ class ChatHub:
         self.home, self.client_class, self.display_name = home, client, display_name
         self.messages, self.people, self.listeners = deque(maxlen=KEPT), [], []
         self.room, self.you, self.client, self.task = None, None, None, None
-        self.status = {"state": "off", "words": "Not connected. Open settings (,) to add a room."}
+        self.code, self.private = GLOBAL, False
+        self.status = {"state": "off", "words": "Not connected."}
         self.unread, self.watching = 0, False
 
     def face(self):
@@ -27,24 +31,45 @@ class ChatHub:
                 "colour": mine["colour"]}
 
     def ready(self):
-        """(address, key) if both are set, else None."""
-        address, key = profile.load(self.home)["address"], profile.load_key(self.home)
-        return (address, key) if address and key else None
+        """The chat server's address, or "" when there's nowhere to connect."""
+        return server_address(profile.load(self.home)["address"])
 
     def start(self):
-        """Connect (again) with the saved settings. Returns words for the notice line."""
+        """Connect (again) to the current chat. Returns words for the notice line."""
         self.stop()
-        found = self.ready()
-        if not found:
-            self._status("off", "Add the room's address and key in settings (,) first.")
+        address = self.ready()
+        if not address:
+            self._status("off", "The global chat isn't online yet.")
             return self.status["words"]
         try:
-            self.client = self.client_class(found[0], found[1], self.face(), self._event)
+            self.client = self.client_class(address, self.code, self.face(), self._event)
         except ValueError as error:
             self._status("off", str(error))
             return self.status["words"]
         self.task = asyncio.get_running_loop().create_task(self.client.run())
-        return "Joining the chat…"
+        return "Joining the private chat…" if self.code != GLOBAL else "Joining the global chat…"
+
+    def go_global(self):
+        self.code = GLOBAL
+        return self.start()
+
+    def join_private(self, code):
+        """Join a private chat by its code; ValueError if it can't be one."""
+        found = clean_code(code)
+        if not found:
+            raise ValueError("A private chat code is 8 to 64 letters, numbers, - or _.")
+        self.code = found
+        profile.save_key(found, self.home)
+        return self.start()
+
+    def new_private(self):
+        """Make a private chat and join it. Returns its code, to share."""
+        code = new_code()
+        self.join_private(code)
+        return code
+
+    def last_private(self):
+        return profile.load_key(self.home)
 
     def stop(self):
         if self.client:
@@ -57,7 +82,7 @@ class ChatHub:
 
     async def say(self, text):
         if not self.client or not self.client.connected:
-            raise ConnectionError("Not connected to the room yet.")
+            raise ConnectionError("Not connected to the chat yet.")
         return await self.client.say(text)
 
     def listen(self, callback):
@@ -76,6 +101,7 @@ class ChatHub:
             self.status = data
         elif kind == "welcome":
             self.room, self.you, self.people = data["room"], data["you"], data["people"]
+            self.private = data.get("private", False)
             self.messages.clear()
             self.messages.extend(data["history"])
         elif kind == "message":
