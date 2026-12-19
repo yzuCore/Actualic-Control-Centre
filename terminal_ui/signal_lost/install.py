@@ -46,8 +46,16 @@ def available():
     return sys.platform == "win32" and set(SHA256) != {"0"}
 
 
-def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest=SHA256, opener=urllib.request.urlopen):
-    """Download, check and unpack the game. Returns the path to run; raises ValueError with plain words."""
+def megabytes(count):
+    return f"{count / 1024 / 1024:.1f} MB"
+
+
+def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest=SHA256, opener=urllib.request.urlopen,
+            stage=lambda words: None):
+    """Download, check and unpack the game. Returns the path to run; raises ValueError with plain words.
+
+    `progress(done, total)` follows the download; `stage(words)` hears each step, for the log.
+    """
     folder = Path(folder or install_folder())
     folder.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
@@ -56,6 +64,8 @@ def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest
         try:
             with opener(url, timeout=30) as response, archive.open("wb") as out:
                 total = int(response.headers.get("Content-Length") or 0)
+                stage(f"downloading {url.rsplit('/', 1)[-1]}" + (f" ({megabytes(total)})" if total else "")
+                      + f" from {url.split('/')[2]}")
                 if total > MAX_BYTES:
                     raise ValueError("The download is far bigger than it should be, so it was refused.")
                 done, hasher = 0, hashlib.sha256()
@@ -68,8 +78,10 @@ def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest
                     progress(done, total)
         except OSError as error:
             raise ValueError(f"Couldn't download it ({getattr(error, 'reason', None) or type(error).__name__}).") from None
+        stage(f"downloaded {megabytes(done)}; checking its fingerprint")
         if hasher.hexdigest() != digest.lower():
             raise ValueError("The download didn't match its fingerprint, so nothing was installed.")
+        stage(f"fingerprint matches (sha256 {digest[:12]}…)")
         try:
             with zipfile.ZipFile(archive) as pack:
                 names = {info.filename for info in pack.infolist() if not info.is_dir()}
@@ -77,7 +89,8 @@ def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest
                     raise ValueError("The download held unexpected files, so nothing was installed.")
                 unpacked = temp / "game"
                 unpacked.mkdir()
-                for name in names:
+                for name in sorted(names, reverse=True):
+                    stage(f"unpacking {name} ({megabytes(pack.getinfo(name).file_size)})")
                     with pack.open(name) as source, (unpacked / name).open("wb") as target:
                         shutil.copyfileobj(source, target)
         except zipfile.BadZipFile:
@@ -88,4 +101,5 @@ def install(progress=lambda done, total: None, folder=None, url=DOWNLOAD, digest
             folder.rename(old)
         unpacked.rename(folder)
         shutil.rmtree(old, ignore_errors=True)
+    stage(f"installed to {folder}")
     return folder / NAME

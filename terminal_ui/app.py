@@ -660,16 +660,30 @@ class ControlCentre(App):
     def _fetch_game(self):
         from .signal_lost import install
 
-        shown = [-1]
+        started, shown = time.monotonic(), [-10]
+
+        def say(words, level="INFO"):
+            self.call_from_thread(self._signal_log, words, level)
 
         def progress(done, total):
-            percent = int(done * 100 / total) if total else -1
-            if percent >= shown[0] + 10:
-                shown[0] = percent
-                self.call_from_thread(self.notice, f"Receiving… {percent}%")
+            if not total:
+                return
+            percent = min(100, done * 100 // total)
+            if percent < shown[0] + 10 and done < total:
+                return
+            shown[0] = percent - percent % 10
+            took = max(time.monotonic() - started, 0.001)
+            speed = done / took
+            left = (total - done) / speed if speed else 0
+            bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
+            # Short enough for one line of the log panel; the notice line has room for the rest.
+            say(f"{bar} {percent:>3}% {done / 1048576:.0f}/{total / 1048576:.0f} MB"
+                + (" ✓" if done >= total else f" · {left:.0f}s"))
+            self.call_from_thread(self.notice, f"Receiving… {percent}% · {install.megabytes(speed)}/s · "
+                                  + ("done" if done >= total else f"about {left:.0f}s left"))
 
         try:
-            game = install.install(progress)
+            game = install.install(progress, stage=lambda words: say(f"[..] {words}"))
         except ValueError as error:
             self.call_from_thread(self._fetch_failed, str(error))
             return
@@ -682,6 +696,7 @@ class ControlCentre(App):
 
     def _fetched(self, game):
         self.notice("Received.")
+        self._signal_log("Сигнал всё ещё существует.", "CRITICAL")
         if not self._open_game(game):
             self._fetch_failed("It arrived but wouldn't start.")
 
