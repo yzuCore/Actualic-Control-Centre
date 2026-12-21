@@ -17,7 +17,7 @@ from .story import real_game
 
 GAME_PHRASE = "connect >> %station7.exe"
 DOWNLOAD = "https://github.com/yzuCore/Actualic-Control-Centre/releases/download/v0.3.0/signal-7.zip"
-SHA256 = "0fbdb85f6536db1fc3270a6cae11758133feff8fb03de432048e8b452e487521"
+SHA256 = "f07b142f044e4818b5d4ca90b6383f69346f9dbe880183d77cef4815d22ba194"
 EXPECTED = {"station7.exe", "libgodotopenxrvendors.dll"}
 MAX_BYTES = 400 * 1024 * 1024
 NAME = "station7.exe"
