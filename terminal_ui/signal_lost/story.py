@@ -5,10 +5,8 @@ sounds, pauses, scene changes and scares. Game.idle lets the station act while n
 """
 import random
 import re
-import sys
 import time
 from dataclasses import dataclass
-from pathlib import Path
 
 PHRASE = "connect >> $null"
 HOLD_SECONDS = 6.0
@@ -91,14 +89,6 @@ def signal_lines(rng=random):
 
 
 # This checkout's folder: terminal_ui/signal_lost/story.py sits two folders inside it.
-CHECKOUT = Path(__file__).resolve().parents[2]
-
-
-def real_game(root=CHECKOUT):
-    """The full Station 7 build, if it sits in a Station7-VR folder beside this checkout."""
-    name = "station7.exe" if sys.platform == "win32" else "station7.x86_64"
-    path = Path(root).parent / "Station7-VR" / "build" / name
-    return path if path.is_file() else None
 
 
 def is_phrase(line):

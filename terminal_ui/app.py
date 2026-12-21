@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 from collections import deque
 from dataclasses import replace
@@ -27,7 +26,6 @@ from .settings_screen import load_app_settings
 from terminal_ui.diagnostic_events import describe_event, parse_event
 from terminal_ui.backend import Back, LogLine, failure_message
 from terminal_ui.shell import Shell
-from terminal_ui.signal_lost.install import find_game, is_game_phrase
 from terminal_ui.signal_lost.story import PupilHold, is_phrase, signal_lines
 from terminal_ui.status import CHECKS_FLASH, Mood, classify, size
 from terminal_ui.widgets import (
@@ -209,7 +207,6 @@ class ControlCentre(App):
         self.motion = Animator()
         self.pupil_hold = PupilHold()
         self.signal_via = None
-        self.game_process = None
         self.signal_waiting = False
         self.motion.style = EyeStyle(STYLES[Mood.OFFLINE].iris, 0.0, 1.4)  # starts shut, then wakes
         saved = load_app_settings()  # what the settings page saved; flags given at start win
@@ -624,96 +621,11 @@ class ControlCentre(App):
             self.signal_waiting = False
             self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", None, "[!] connection refused"))
             return
-        game = find_game() if self.signal_via == "pupil" else None
-        if game is not None and self._open_game(game):
-            return
         from .signal_lost.sound import Player
 
         quiet = None if self.strange_sounds else Player(muted=True)  # None: the screen makes its usual player
         self.push_screen(SignalLostScreen(reduced_motion=self.motion.reduced_motion, on_leave=self._signal_left,
                                           player=quiet))
-
-    def _signal_log(self, text, level="WARNING"):
-        self.write_log(LogLine(time.strftime("%H:%M:%S"), level, None, text, True))
-
-    def connect_game(self):
-        """The shell's other phrase: run the full game, fetching it first if this PC doesn't have it."""
-        from .signal_lost import install
-
-        if self.signal_waiting or self.game_process is not None:
-            return
-        game = find_game()
-        if game is not None:
-            self.signal_waiting = True
-            if not self._open_game(game):
-                self.signal_waiting = False
-                self._signal_log("[!] carrier lost")
-            return
-        if not install.available():
-            self._signal_log("[!] no carrier")
-            self.notice("The full game isn't on this PC, and there's no download for it here yet.")
-            return
-        self.signal_waiting = True
-        self._signal_log("[..] receiving signal")
-        self.run_worker(self._fetch_game, thread=True, exclusive=True, group="signal")
-
-    def _fetch_game(self):
-        from .signal_lost import install
-
-        started, shown = time.monotonic(), [-10]
-
-        def say(words, level="INFO"):
-            self.call_from_thread(self._signal_log, words, level)
-
-        def progress(done, total):
-            if not total:
-                return
-            percent = min(100, done * 100 // total)
-            if percent < shown[0] + 10 and done < total:
-                return
-            shown[0] = percent - percent % 10
-            took = max(time.monotonic() - started, 0.001)
-            speed = done / took
-            left = (total - done) / speed if speed else 0
-            bar = "█" * (percent // 10) + "░" * (10 - percent // 10)
-            # Short enough for one line of the log panel; the notice line has room for the rest.
-            say(f"{bar} {percent:>3}% {done / 1048576:.0f}/{total / 1048576:.0f} MB"
-                + (" ✓" if done >= total else f" · {left:.0f}s"))
-            self.call_from_thread(self.notice, f"Receiving… {percent}% · {install.megabytes(speed)}/s · "
-                                  + ("done" if done >= total else f"about {left:.0f}s left"))
-
-        try:
-            game = install.install(progress, stage=lambda words: say(f"[..] {words}"))
-        except ValueError as error:
-            self.call_from_thread(self._fetch_failed, str(error))
-            return
-        self.call_from_thread(self._fetched, game)
-
-    def _fetch_failed(self, words):
-        self.signal_waiting = False
-        self._signal_log("[!] carrier lost")
-        self.notice(words)
-
-    def _fetched(self, game):
-        self.notice("Received.")
-        self._signal_log("Сигнал всё ещё существует.", "CRITICAL")
-        if not self._open_game(game):
-            self._fetch_failed("It arrived but wouldn't start.")
-
-    def _open_game(self, game):
-        try:
-            self.game_process = subprocess.Popen([str(game), "--xr-mode", "off"], cwd=game.parent)
-        except OSError:
-            return False
-        self.write_log(LogLine(time.strftime("%H:%M:%S"), "WARNING", None, "[!] connection established", True))
-        self.game_timer = self.set_interval(1.0, self._game_closed)
-        return True
-
-    def _game_closed(self):
-        if self.game_process is not None and self.game_process.poll() is not None:
-            self.game_process = None
-            self.game_timer.stop()
-            self._signal_left(True)
 
     def _signal_left(self, finished):
         self.signal_waiting = False
@@ -1009,11 +921,6 @@ class ControlCentre(App):
             self.shell_write(Text(f"{self.selected} › {line}", style=PURPLE))
             self.close_shell()
             self.signal_detected("shell")
-            return
-        if is_game_phrase(line) and not self.shell_busy:
-            self.shell_write(Text(f"{self.selected} › {line}", style=PURPLE))
-            self.close_shell()
-            self.connect_game()
             return
         if self.shell_busy:
             if line == "cancel":

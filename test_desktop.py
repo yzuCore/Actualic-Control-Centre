@@ -115,21 +115,3 @@ class StandaloneDemoTests(TestCase):
         self.assertIn("beta", result.stdout)
         self.assertNotIn("Check this machine", result.stdout)
         self.assertNotIn("Uncommitted changes", result.stdout)
-
-
-class StationSevenTests(TestCase):
-    def test_the_game_is_looked_for_beside_this_checkout(self):
-        import sys
-        import tempfile
-
-        from terminal_ui.signal_lost import story
-
-        self.assertEqual(story.CHECKOUT, Path(__file__).resolve().parent)
-        with tempfile.TemporaryDirectory() as folder:
-            checkout = Path(folder) / "Actualic-Control-Centre"
-            build = Path(folder) / "Station7-VR" / "build"
-            build.mkdir(parents=True)
-            self.assertIsNone(story.real_game(checkout))
-            game = build / ("station7.exe" if sys.platform == "win32" else "station7.x86_64")
-            game.write_bytes(b"")
-            self.assertEqual(story.real_game(checkout), game)
